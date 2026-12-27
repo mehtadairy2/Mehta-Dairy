@@ -8,19 +8,31 @@ export default function BillBreakdownCard({
   totalAmountPaise = 0,
   paidAmountPaise = 0,
   balanceAmountPaise = 0,
+  previousBalancePaise,
+  showPreviousColumn = false,
   milkLitres = 0,
   deliveryCount = 0,
   paymentCount = 0,
   customerName,
 }) {
-  const isPaid = totalAmountPaise > 0 && balanceAmountPaise <= 0;
-  const isAdvance = balanceAmountPaise < 0;
+  const hasPreviousCol = showPreviousColumn || Number.isFinite(previousBalancePaise);
+  const safePrevPaise = Number.isFinite(previousBalancePaise)
+    ? Math.round(previousBalancePaise)
+    : 0;
+  const effectiveDuePaise = hasPreviousCol
+    ? safePrevPaise + totalAmountPaise - paidAmountPaise
+    : balanceAmountPaise;
+
+  const isPrevAdvance = safePrevPaise < 0;
+  const isPaid =
+    (totalAmountPaise > 0 || safePrevPaise > 0) && effectiveDuePaise <= 0;
+  const isAdvance = effectiveDuePaise < 0;
 
   let badgeLabel = 'No Bill Yet';
   let badgeBg = COLORS.surface;
   let badgeText = COLORS.textMuted;
 
-  if (totalAmountPaise > 0 && isAdvance) {
+  if (isAdvance) {
     badgeLabel = 'Advance Paid';
     badgeBg = COLORS.successBackground;
     badgeText = COLORS.success;
@@ -28,11 +40,11 @@ export default function BillBreakdownCard({
     badgeLabel = 'Fully Paid';
     badgeBg = COLORS.successBackground;
     badgeText = COLORS.success;
-  } else if (paidAmountPaise > 0 && balanceAmountPaise > 0) {
+  } else if (paidAmountPaise > 0 && effectiveDuePaise > 0) {
     badgeLabel = 'Partially Paid';
     badgeBg = COLORS.warningBackground;
     badgeText = COLORS.warning;
-  } else if (balanceAmountPaise > 0) {
+  } else if (effectiveDuePaise > 0) {
     badgeLabel = 'Pending';
     badgeBg = COLORS.errorBackground;
     badgeText = COLORS.error;
@@ -59,16 +71,68 @@ export default function BillBreakdownCard({
       </View>
 
       <View style={styles.metricsRow}>
+        {hasPreviousCol ? (
+          <>
+            <View style={styles.metric}>
+              <Text style={styles.metricLabel} numberOfLines={1}>
+                {isPrevAdvance ? 'Prev Adv' : 'Prev Due'}
+              </Text>
+              <Text
+                style={[
+                  styles.metricValue,
+                  styles.metricValueCompact,
+                  {
+                    color:
+                      safePrevPaise > 0
+                        ? COLORS.warning
+                        : isPrevAdvance
+                          ? COLORS.success
+                          : COLORS.textSecondary,
+                  },
+                ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              >
+                {isPrevAdvance
+                  ? `-${formatINR(Math.abs(safePrevPaise))}`
+                  : formatINR(safePrevPaise)}
+              </Text>
+            </View>
+            <View style={styles.divider} />
+          </>
+        ) : null}
+
         <View style={styles.metric}>
-          <Text style={styles.metricLabel}>Total Bill</Text>
-          <Text style={styles.metricValue}>{formatINR(totalAmountPaise)}</Text>
+          <Text style={styles.metricLabel} numberOfLines={1}>
+            Total Bill
+          </Text>
+          <Text
+            style={[
+              styles.metricValue,
+              hasPreviousCol && styles.metricValueCompact,
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+          >
+            {formatINR(totalAmountPaise)}
+          </Text>
         </View>
 
         <View style={styles.divider} />
 
         <View style={styles.metric}>
-          <Text style={styles.metricLabel}>Jama</Text>
-          <Text style={[styles.metricValue, { color: COLORS.success }]}>
+          <Text style={styles.metricLabel} numberOfLines={1}>
+            Jama
+          </Text>
+          <Text
+            style={[
+              styles.metricValue,
+              hasPreviousCol && styles.metricValueCompact,
+              { color: COLORS.success },
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+          >
             {formatINR(paidAmountPaise)}
           </Text>
         </View>
@@ -76,31 +140,34 @@ export default function BillBreakdownCard({
         <View style={styles.divider} />
 
         <View style={styles.metric}>
-          <Text style={styles.metricLabel}>
-            {isAdvance ? 'Advance' : 'Baaki'}
+          <Text style={styles.metricLabel} numberOfLines={1}>
+            {isAdvance ? 'Advance' : hasPreviousCol ? 'Total Due' : 'Baaki'}
           </Text>
           <Text
             style={[
               styles.metricValue,
+              hasPreviousCol && styles.metricValueCompact,
               {
                 color:
-                  balanceAmountPaise > 0
+                  effectiveDuePaise > 0
                     ? COLORS.error
                     : isAdvance
                       ? COLORS.success
                       : COLORS.textPrimary,
               },
             ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
           >
-            {formatINR(isAdvance ? Math.abs(balanceAmountPaise) : balanceAmountPaise)}
+            {formatINR(
+              isAdvance ? Math.abs(effectiveDuePaise) : effectiveDuePaise
+            )}
           </Text>
         </View>
       </View>
 
       <View style={styles.metaRow}>
-        <Text style={styles.metaText}>
-          Doodh: {milkLitres} L
-        </Text>
+        <Text style={styles.metaText}>Doodh: {milkLitres} L</Text>
         <Text style={styles.metaDot}>•</Text>
         <Text style={styles.metaText}>
           {deliveryCount} {deliveryCount === 1 ? 'entry' : 'entries'}
@@ -158,15 +225,16 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderRadius: RADII.md,
     paddingVertical: SPACING.md,
-    paddingHorizontal: SPACING.xs,
+    paddingHorizontal: 4,
     marginBottom: SPACING.md,
   },
   metric: {
     flex: 1,
     alignItems: 'center',
+    paddingHorizontal: 2,
   },
   metricLabel: {
-    fontSize: FONT_SIZES.xs,
+    fontSize: 11,
     color: COLORS.textMuted,
     fontWeight: '500',
     marginBottom: 2,
@@ -175,6 +243,9 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZES.md,
     fontWeight: '700',
     color: COLORS.textPrimary,
+  },
+  metricValueCompact: {
+    fontSize: FONT_SIZES.sm + 1,
   },
   divider: {
     width: 1,

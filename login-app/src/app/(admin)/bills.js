@@ -14,12 +14,13 @@ import {
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import BillBreakdownCard from '../../components/BillBreakdownCard';
+import CalendarDatePicker from '../../components/CalendarDatePicker';
 import Card from '../../components/Card';
-import DeliveryRow from '../../components/DeliveryRow';
 import EmptyState from '../../components/EmptyState';
 import InputField from '../../components/InputField';
 import LoadingView from '../../components/LoadingView';
 import MonthNavigator from '../../components/MonthNavigator';
+import MonthlyBillDescriptionCard from '../../components/MonthlyBillDescriptionCard';
 import PaymentRow from '../../components/PaymentRow';
 import PrimaryButton from '../../components/PrimaryButton';
 import StateBanner from '../../components/StateBanner';
@@ -28,7 +29,7 @@ import { PAYMENT_METHODS } from '../../constants/products';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../../constants/theme';
 import {
   deletePayment,
-  getCustomerMonthlyDetails,
+  getCustomerBillWithCarryForward,
   getFriendlyFirestoreError,
   listCustomers,
   reconcileMonthlyBill,
@@ -61,6 +62,17 @@ export default function AdminBillsScreen() {
       paymentCount: 0,
       milkLitres: 0,
     },
+    carryForward: {
+      previousUnpaidMonths: [],
+      previousNonZeroMonths: [],
+      previousUnpaidBalancePaise: 0,
+      previousAdvancePaise: 0,
+      previousNetBalancePaise: 0,
+      currentMonthTotalPaise: 0,
+      currentMonthPaidPaise: 0,
+      currentMonthBalancePaise: 0,
+      totalDuePaise: 0,
+    },
   });
 
   const [loading, setLoading] = useState(true);
@@ -71,6 +83,9 @@ export default function AdminBillsScreen() {
 
   // Record Payment Modal State
   const [paymentModal, setPaymentModal] = useState(false);
+  const [paymentTargetMonth, setPaymentTargetMonth] = useState(
+    getCurrentBillingMonth()
+  );
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(getTodayISODate());
   const [payMethod, setPayMethod] = useState('cash');
@@ -111,7 +126,7 @@ export default function AdminBillsScreen() {
         setSelectedCustomerId(nextCustId);
 
         if (nextCustId) {
-          const monthData = await getCustomerMonthlyDetails(
+          const monthData = await getCustomerBillWithCarryForward(
             nextCustId,
             billingMonth
           );
@@ -127,6 +142,17 @@ export default function AdminBillsScreen() {
               deliveryCount: 0,
               paymentCount: 0,
               milkLitres: 0,
+            },
+            carryForward: {
+              previousUnpaidMonths: [],
+              previousNonZeroMonths: [],
+              previousUnpaidBalancePaise: 0,
+              previousAdvancePaise: 0,
+              previousNetBalancePaise: 0,
+              currentMonthTotalPaise: 0,
+              currentMonthPaidPaise: 0,
+              currentMonthBalancePaise: 0,
+              totalDuePaise: 0,
             },
           });
         }
@@ -157,7 +183,7 @@ export default function AdminBillsScreen() {
     setError('');
     setLoading(true);
     try {
-      const monthData = await getCustomerMonthlyDetails(
+      const monthData = await getCustomerBillWithCarryForward(
         customerId,
         billingMonth
       );
@@ -170,6 +196,7 @@ export default function AdminBillsScreen() {
   };
 
   const openPaymentModal = () => {
+    setPaymentTargetMonth(billingMonth);
     setPayAmount('');
     setPayDate(getTodayISODate());
     setPayMethod('cash');
@@ -188,17 +215,18 @@ export default function AdminBillsScreen() {
       return;
     }
     if (!isValidISODate(payDate)) {
-      setPayError('Enter payment date in YYYY-MM-DD format.');
+      setPayError('Please select a valid payment date.');
       return;
     }
 
     setSavingPay(true);
     try {
+      const targetMonth = paymentTargetMonth || billingMonth;
       const result = await recordPayment({
         operationId: pendingPayOpId,
         customerId: selectedCustomer.id,
         customerName: selectedCustomer.name,
-        billingMonth,
+        billingMonth: targetMonth,
         date: payDate,
         amountPaise: amtPaise,
         method: payMethod,
@@ -212,7 +240,7 @@ export default function AdminBillsScreen() {
       setSuccessMsg(
         result.duplicate
           ? 'Payment was already recorded (duplicate prevented).'
-          : `${formatINR(amtPaise)} jama against ${formatBillingMonthLabel(billingMonth)} bill!`
+          : `${formatINR(amtPaise)} jama against ${formatBillingMonthLabel(targetMonth)} bill!`
       );
       await loadData(true);
     } catch (err) {
@@ -253,9 +281,13 @@ export default function AdminBillsScreen() {
     setError('');
     setSuccessMsg('');
     try {
-      const refreshed = await reconcileMonthlyBill(
+      await reconcileMonthlyBill(
         selectedCustomer.id,
         selectedCustomer.name,
+        billingMonth
+      );
+      const refreshed = await getCustomerBillWithCarryForward(
+        selectedCustomer.id,
         billingMonth
       );
       setDetails(refreshed);
@@ -344,6 +376,10 @@ export default function AdminBillsScreen() {
               totalAmountPaise={details.summary.totalAmountPaise}
               paidAmountPaise={details.summary.paidAmountPaise}
               balanceAmountPaise={details.summary.balanceAmountPaise}
+              previousBalancePaise={
+                details.carryForward?.previousNetBalancePaise || 0
+              }
+              showPreviousColumn
               milkLitres={details.summary.milkLitres}
               deliveryCount={details.summary.deliveryCount}
               paymentCount={details.summary.paymentCount}
@@ -370,43 +406,41 @@ export default function AdminBillsScreen() {
               </Pressable>
             </View>
 
+            {/* Monthly Bill Description (Previous Net + Milk + Products + Total Due) */}
+            <Text style={styles.sectionTitle}>Bill Description</Text>
+            <View style={styles.gap}>
+              <MonthlyBillDescriptionCard
+                billingMonth={billingMonth}
+                deliveries={details.deliveries}
+                paidAmountPaise={details.summary.paidAmountPaise}
+                previousNetBalancePaise={
+                  details.carryForward?.previousNetBalancePaise || 0
+                }
+                previousNonZeroMonths={
+                  details.carryForward?.previousNonZeroMonths || []
+                }
+                totalDuePaise={details.carryForward?.totalDuePaise}
+              />
+            </View>
+
             {/* Payments History */}
             <Text style={styles.sectionTitle}>
               Payments ({details.payments.length})
             </Text>
             {details.payments.length === 0 ? (
-              <Card style={styles.gap}>
+              <Card>
                 <Text style={styles.emptySmallText}>
                   No payments recorded against{' '}
                   {formatBillingMonthLabel(billingMonth)} bill yet.
                 </Text>
               </Card>
             ) : (
-              <View style={styles.gap}>
-                {details.payments.map((payment) => (
-                  <PaymentRow
-                    key={payment.id}
-                    payment={payment}
-                    onDelete={handleDeletePayment}
-                  />
-                ))}
-              </View>
-            )}
-
-            {/* Deliveries & Extra Sales for Month */}
-            <Text style={styles.sectionTitle}>
-              Monthly Entries ({details.deliveries.length})
-            </Text>
-            {details.deliveries.length === 0 ? (
-              <Card>
-                <Text style={styles.emptySmallText}>
-                  No deliveries or extra sales recorded in{' '}
-                  {formatBillingMonthLabel(billingMonth)}.
-                </Text>
-              </Card>
-            ) : (
-              details.deliveries.map((entry) => (
-                <DeliveryRow key={entry.id} entry={entry} showDate />
+              details.payments.map((payment) => (
+                <PaymentRow
+                  key={payment.id}
+                  payment={payment}
+                  onDelete={handleDeletePayment}
+                />
               ))
             )}
           </>
@@ -441,9 +475,46 @@ export default function AdminBillsScreen() {
                 />
               ) : null}
 
+              <Text style={styles.label}>Kis mahine ke bill mein jama?</Text>
+              <View style={styles.targetMonthRow}>
+                {[
+                  {
+                    billingMonth,
+                    label: `${formatBillingMonthLabel(billingMonth)} (Current)`,
+                  },
+                  ...(details.carryForward?.previousUnpaidMonths || []).map(
+                    (item) => ({
+                      billingMonth: item.billingMonth,
+                      label: `${formatBillingMonthLabel(item.billingMonth)} · Baaki ${formatINR(item.balanceAmountPaise)}`,
+                    })
+                  ),
+                ].map((opt) => {
+                  const active = paymentTargetMonth === opt.billingMonth;
+                  return (
+                    <Pressable
+                      key={opt.billingMonth}
+                      onPress={() => setPaymentTargetMonth(opt.billingMonth)}
+                      style={[
+                        styles.targetMonthChip,
+                        active && styles.targetMonthChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.targetMonthText,
+                          active && styles.targetMonthTextActive,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <StateBanner
                 type="info"
-                message={`This payment will be deducted ONLY from ${selectedCustomer?.name}'s ${formatBillingMonthLabel(billingMonth)} bill (Current baaki: ${formatINR(details.summary.balanceAmountPaise)}).`}
+                message={`This payment will be deducted ONLY from ${selectedCustomer?.name}'s ${formatBillingMonthLabel(paymentTargetMonth)} bill (will not be double-counted in another month).`}
                 style={{ marginBottom: SPACING.md }}
               />
 
@@ -456,12 +527,11 @@ export default function AdminBillsScreen() {
                 leftIcon="cash-outline"
               />
 
-              <InputField
-                label="Payment Date (YYYY-MM-DD)"
+              <CalendarDatePicker
+                label="Payment Date"
+                title="Select Payment Date"
                 value={payDate}
-                onChangeText={setPayDate}
-                placeholder="YYYY-MM-DD"
-                leftIcon="calendar-outline"
+                onChange={setPayDate}
               />
 
               <Text style={styles.label}>Payment Method</Text>
@@ -648,6 +718,32 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   methodBtnTextActive: {
+    color: COLORS.white,
+  },
+  targetMonthRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.sm,
+    marginBottom: SPACING.md,
+  },
+  targetMonthChip: {
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs + 3,
+    borderRadius: RADII.full,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  targetMonthChipActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  targetMonthText: {
+    fontSize: FONT_SIZES.xs,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+  },
+  targetMonthTextActive: {
     color: COLORS.white,
   },
 });

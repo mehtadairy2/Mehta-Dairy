@@ -8,15 +8,12 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import BillBreakdownCard from '../../components/BillBreakdownCard';
-import Card from '../../components/Card';
-import DeliveryRow from '../../components/DeliveryRow';
-import EmptyState from '../../components/EmptyState';
 import LoadingView from '../../components/LoadingView';
-import PaymentRow from '../../components/PaymentRow';
 import StateBanner from '../../components/StateBanner';
 import { useAuth } from '../../context/AuthContext';
-import { COLORS, FONT_SIZES, SPACING } from '../../constants/theme';
+import { COLORS, FONT_SIZES, RADII, SPACING } from '../../constants/theme';
 import {
   getCustomerById,
   getCustomerMonthlyDetails,
@@ -30,17 +27,13 @@ export default function CustomerHomeScreen() {
   const currentMonth = getCurrentBillingMonth();
 
   const [customer, setCustomer] = useState(null);
-  const [details, setDetails] = useState({
-    deliveries: [],
-    payments: [],
-    summary: {
-      totalAmountPaise: 0,
-      paidAmountPaise: 0,
-      balanceAmountPaise: 0,
-      deliveryCount: 0,
-      paymentCount: 0,
-      milkLitres: 0,
-    },
+  const [summary, setSummary] = useState({
+    totalAmountPaise: 0,
+    paidAmountPaise: 0,
+    balanceAmountPaise: 0,
+    deliveryCount: 0,
+    paymentCount: 0,
+    milkLitres: 0,
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -67,7 +60,7 @@ export default function CustomerHomeScreen() {
           getCustomerMonthlyDetails(customerId, currentMonth),
         ]);
         setCustomer(custData);
-        setDetails(monthData);
+        setSummary(monthData.summary);
       } catch (err) {
         setError(getFriendlyFirestoreError(err));
       } finally {
@@ -117,56 +110,43 @@ export default function CustomerHomeScreen() {
       <View style={styles.gap}>
         <BillBreakdownCard
           billingMonth={currentMonth}
-          totalAmountPaise={details.summary.totalAmountPaise}
-          paidAmountPaise={details.summary.paidAmountPaise}
-          balanceAmountPaise={details.summary.balanceAmountPaise}
-          milkLitres={details.summary.milkLitres}
-          deliveryCount={details.summary.deliveryCount}
-          paymentCount={details.summary.paymentCount}
+          totalAmountPaise={summary.totalAmountPaise}
+          paidAmountPaise={summary.paidAmountPaise}
+          balanceAmountPaise={summary.balanceAmountPaise}
+          milkLitres={summary.milkLitres}
+          deliveryCount={summary.deliveryCount}
+          paymentCount={summary.paymentCount}
         />
       </View>
 
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Recent Deliveries</Text>
-        <Pressable onPress={() => router.push('/(customer)/deliveries')}>
-          <Text style={styles.link}>View All</Text>
+      <View style={styles.navGrid}>
+        <Pressable
+          onPress={() => router.push('/(customer)/deliveries')}
+          style={({ pressed }) => [styles.navCard, pressed && styles.pressed]}
+        >
+          <View style={styles.iconCircle}>
+            <Ionicons name="water-outline" size={22} color={COLORS.primary} />
+          </View>
+          <Text style={styles.navTitle}>Meri Deliveries</Text>
+          <Text style={styles.navSub}>Daily Subah & Shaam record</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => router.push('/(customer)/bills')}
+          style={({ pressed }) => [styles.navCard, pressed && styles.pressed]}
+        >
+          <View
+            style={[
+              styles.iconCircle,
+              { backgroundColor: COLORS.successBackground },
+            ]}
+          >
+            <Ionicons name="receipt-outline" size={22} color={COLORS.success} />
+          </View>
+          <Text style={styles.navTitle}>Monthly Bill</Text>
+          <Text style={styles.navSub}>Total, Jama & Payments</Text>
         </Pressable>
       </View>
-
-      {details.deliveries.length === 0 ? (
-        <Card style={styles.gap}>
-          <EmptyState
-            icon="water-outline"
-            title="No deliveries this month yet"
-            message="Your Subah and Shaam milk deliveries and extra sales will appear here."
-          />
-        </Card>
-      ) : (
-        <View style={styles.gap}>
-          {details.deliveries.slice(0, 4).map((entry) => (
-            <DeliveryRow key={entry.id} entry={entry} showDate />
-          ))}
-        </View>
-      )}
-
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Recent Payments</Text>
-        <Pressable onPress={() => router.push('/(customer)/bills')}>
-          <Text style={styles.link}>View Bill</Text>
-        </Pressable>
-      </View>
-
-      {details.payments.length === 0 ? (
-        <Card>
-          <Text style={styles.emptySmall}>
-            No payments recorded for this month yet.
-          </Text>
-        </Card>
-      ) : (
-        details.payments.slice(0, 3).map((payment) => (
-          <PaymentRow key={payment.id} payment={payment} />
-        ))
-      )}
     </ScrollView>
   );
 }
@@ -189,26 +169,41 @@ const styles = StyleSheet.create({
   gap: {
     marginBottom: SPACING.base,
   },
-  sectionHeader: {
+  navGrid: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: SPACING.md,
+  },
+  navCard: {
+    flex: 1,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    borderRadius: RADII.lg,
+    padding: SPACING.base,
     alignItems: 'center',
+  },
+  pressed: {
+    backgroundColor: COLORS.primaryLight,
+  },
+  iconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: RADII.full,
+    backgroundColor: COLORS.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: SPACING.sm,
   },
-  sectionTitle: {
-    fontSize: FONT_SIZES.md,
+  navTitle: {
+    fontSize: FONT_SIZES.base,
     fontWeight: '700',
     color: COLORS.textPrimary,
+    textAlign: 'center',
+    marginBottom: 2,
   },
-  link: {
-    fontSize: FONT_SIZES.sm,
-    fontWeight: '600',
-    color: COLORS.primary,
-  },
-  emptySmall: {
-    fontSize: FONT_SIZES.sm,
+  navSub: {
+    fontSize: FONT_SIZES.xs,
     color: COLORS.textMuted,
     textAlign: 'center',
-    paddingVertical: SPACING.sm,
   },
 });

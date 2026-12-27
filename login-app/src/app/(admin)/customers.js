@@ -26,6 +26,7 @@ import {
   listCustomers,
 } from '../../services/dairyService';
 import { formatINR } from '../../utils/money';
+import { getProductByKey } from '../../constants/products';
 import { validateCustomerForm } from '../../utils/validation';
 
 export default function AdminCustomersScreen() {
@@ -201,68 +202,121 @@ export default function AdminCustomersScreen() {
           />
         }
         renderItem={({ item }) => {
-          const milkRate = item.currentRates?.doodh;
-          return (
-            <Pressable
-              onPress={() => router.push(`/(admin)/customer/${item.id}`)}
-              style={({ pressed }) => [
-                styles.customerCard,
-                pressed && styles.cardPressed,
-              ]}
-            >
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>
-                  {String(item.name || 'C').charAt(0).toUpperCase()}
-                </Text>
-              </View>
+          const rates = item.currentRates || {};
+          const assignedProducts = Object.values(rates).filter(
+            (r) => r && r.active !== false
+          );
+          const milkRate = rates.doodh && rates.doodh.active !== false ? rates.doodh : null;
+          const productSummary =
+            assignedProducts.length > 0
+              ? assignedProducts
+                  .map((p) => p.label || getProductByKey(p.productKey).label)
+                  .join(', ')
+              : 'No products assigned';
 
-              <View style={styles.cardBody}>
-                <View style={styles.cardTopRow}>
-                  <Text style={styles.name} numberOfLines={1}>
-                    {item.name}
+          return (
+            <View style={styles.customerCardWrap}>
+              <Pressable
+                onPress={() => router.push(`/(admin)/customer/${item.id}`)}
+                style={({ pressed }) => [
+                  styles.customerCardTop,
+                  pressed && styles.cardPressed,
+                ]}
+              >
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>
+                    {String(item.name || 'C').charAt(0).toUpperCase()}
                   </Text>
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        backgroundColor: item.active
-                          ? COLORS.successBackground
-                          : COLORS.surface,
-                      },
-                    ]}
-                  >
-                    <Text
+                </View>
+
+                <View style={styles.cardBody}>
+                  <View style={styles.cardTopRow}>
+                    <Text style={styles.name} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <View
                       style={[
-                        styles.statusText,
+                        styles.statusBadge,
                         {
-                          color: item.active
-                            ? COLORS.success
-                            : COLORS.textMuted,
+                          backgroundColor: item.active
+                            ? COLORS.successBackground
+                            : COLORS.surface,
                         },
                       ]}
                     >
-                      {item.active ? 'Active' : 'Inactive'}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.statusText,
+                          {
+                            color: item.active
+                              ? COLORS.success
+                              : COLORS.textMuted,
+                          },
+                        ]}
+                      >
+                        {item.active ? 'Active' : 'Inactive'}
+                      </Text>
+                    </View>
                   </View>
+
+                  <Text style={styles.phone}>{item.phone}</Text>
+                  <Text style={styles.metaLine} numberOfLines={1}>
+                    {milkRate
+                      ? `Doodh: ${formatINR(milkRate.ratePaise)}/${milkRate.unit}`
+                      : productSummary}
+                    {'  •  '}
+                    {item.loginEmail ? 'Login linked' : 'No login yet'}
+                  </Text>
                 </View>
 
-                <Text style={styles.phone}>{item.phone}</Text>
-                <Text style={styles.metaLine} numberOfLines={1}>
-                  Doodh:{' '}
-                  {milkRate
-                    ? `${formatINR(milkRate.ratePaise)}/${milkRate.unit}`
-                    : 'Rate not set'}
-                  {'  •  '}
-                  {item.loginEmail ? 'Login linked' : 'No login yet'}
-                </Text>
-              </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={COLORS.placeholder}
+                />
+              </Pressable>
 
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={COLORS.placeholder}
-              />
-            </Pressable>
+              <View style={styles.cardActionsRow}>
+                <Pressable
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(admin)/customer-history/[id]',
+                      params: { id: item.id, name: item.name },
+                    })
+                  }
+                  style={({ pressed }) => [
+                    styles.cardActionBtn,
+                    pressed && styles.cardActionPressed,
+                  ]}
+                >
+                  <Ionicons
+                    name="calendar-outline"
+                    size={15}
+                    color={COLORS.primary}
+                  />
+                  <Text style={styles.cardActionText}>Delivery History</Text>
+                </Pressable>
+
+                <View style={styles.cardActionDivider} />
+
+                <Pressable
+                  onPress={() => router.push(`/(admin)/customer/${item.id}`)}
+                  style={({ pressed }) => [
+                    styles.cardActionBtn,
+                    pressed && styles.cardActionPressed,
+                  ]}
+                >
+                  <Ionicons
+                    name="options-outline"
+                    size={15}
+                    color={COLORS.textSecondary}
+                  />
+                  <Text style={styles.cardActionTextSecondary}>
+                    Manage & Add Entry
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
           );
         }}
       />
@@ -426,15 +480,49 @@ const styles = StyleSheet.create({
     padding: SPACING.base,
     paddingBottom: SPACING.xxl,
   },
-  customerCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  customerCardWrap: {
     backgroundColor: COLORS.white,
     borderRadius: RADII.lg,
     borderWidth: 1,
     borderColor: COLORS.borderLight,
-    padding: SPACING.md,
     marginBottom: SPACING.sm + 2,
+    overflow: 'hidden',
+  },
+  customerCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: SPACING.md,
+  },
+  cardActionsRow: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderLight,
+    backgroundColor: COLORS.surface,
+  },
+  cardActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: SPACING.sm + 2,
+  },
+  cardActionPressed: {
+    backgroundColor: COLORS.primaryLight,
+  },
+  cardActionDivider: {
+    width: 1,
+    backgroundColor: COLORS.borderLight,
+  },
+  cardActionText: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  cardActionTextSecondary: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
   },
   cardPressed: {
     backgroundColor: COLORS.primaryLight,

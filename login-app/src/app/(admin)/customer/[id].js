@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import CalendarDatePicker from '../../../components/CalendarDatePicker';
 import Card from '../../../components/Card';
 import InputField from '../../../components/InputField';
 import LoadingView from '../../../components/LoadingView';
@@ -21,9 +22,9 @@ import PrimaryButton from '../../../components/PrimaryButton';
 import StateBanner from '../../../components/StateBanner';
 import { useAuth } from '../../../context/AuthContext';
 import {
-  PRODUCTS,
   UNIT_FULL_LABELS,
   getProductByKey,
+  mergeProductsCatalog,
 } from '../../../constants/products';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../../../constants/theme';
 import {
@@ -35,6 +36,9 @@ import {
   getCustomerById,
   getCustomerRateHistory,
   getFriendlyFirestoreError,
+  getLatestProductRate,
+  listCustomProducts,
+  removeCustomerProduct,
   setCustomerActiveStatus,
   setCustomerProductRate,
   updateCustomer,
@@ -61,11 +65,14 @@ export default function CustomerDetailScreen() {
   const { user } = useAuth();
 
   const [customer, setCustomer] = useState(null);
+  const [customProducts, setCustomProducts] = useState([]);
   const [rateHistory, setRateHistory] = useState([]);
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [showRateHistory, setShowRateHistory] = useState(false);
 
   // Profile Edit State
   const [editModal, setEditModal] = useState(false);
@@ -75,7 +82,7 @@ export default function CustomerDetailScreen() {
   const [editErrors, setEditErrors] = useState({});
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // Rate Modal State
+  // Add / Update Product Rate Modal
   const [rateModal, setRateModal] = useState(false);
   const [rateProductKey, setRateProductKey] = useState('doodh');
   const [rateUnit, setRateUnit] = useState('litre');
@@ -83,6 +90,13 @@ export default function CustomerDetailScreen() {
   const [rateEffectiveFrom, setRateEffectiveFrom] = useState(getTodayISODate());
   const [rateError, setRateError] = useState('');
   const [savingRate, setSavingRate] = useState(false);
+
+  // Remove Product Modal (effective date, preserves old history/bills)
+  const [removeModalProduct, setRemoveModalProduct] = useState(null);
+  const [removeEffectiveDate, setRemoveEffectiveDate] = useState(
+    getTodayISODate()
+  );
+  const [removingProduct, setRemovingProduct] = useState(false);
 
   // Customer Login Provisioning State
   const [loginModal, setLoginModal] = useState(false);
@@ -106,9 +120,10 @@ export default function CustomerDetailScreen() {
       setError('');
 
       try {
-        const [custData, historyData] = await Promise.all([
+        const [custData, historyData, customProdList] = await Promise.all([
           getCustomerById(String(id)),
           getCustomerRateHistory(String(id)),
+          listCustomProducts({ includeInactive: true }).catch(() => []),
         ]);
 
         if (!custData) {
@@ -117,6 +132,7 @@ export default function CustomerDetailScreen() {
         } else {
           setCustomer(custData);
           setRateHistory(historyData);
+          setCustomProducts(customProdList);
         }
       } catch (err) {
         setError(getFriendlyFirestoreError(err));
@@ -132,6 +148,70 @@ export default function CustomerDetailScreen() {
     useCallback(() => {
       loadData(false);
     }, [loadData])
+  );
+
+  const currentRates = customer?.currentRates || {};
+
+  // Standard + custom products + any legacy keys saved on this customer
+  const catalogProducts = useMemo(() => {
+    const merged = mergeProductsCatalog(customProducts, {
+      includeInactive: true,
+    });
+    const knownKeys = new Set(merged.map((p) => p.key));
+    const extrasFromCustomer = Object.entries(currentRates)
+      .filter(([key]) => !knownKeys.has(key))
+      .map(([key, entry]) => ({
+        key,
+        label: entry?.label || key,
+        subtitle: 'Custom',
+        category: 'extra',
+        defaultUnit: entry?.unit || 'item',
+        allowedUnits: ['litre', 'kg', 'item'],
+        quickQuantities: [0.5, 1, 2],
+        icon: 'cube-outline',
+        isCustom: true,
+        active: true,
+      }));
+    return [...merged, ...extrasFromCustomer];
+  }, [customProducts, currentRates]);
+
+  const activeCatalogForAdd = useMemo(
+    () =>
+      mergeProductsCatalog(customProducts, {
+        includeInactive: false,
+      }),
+    [customProducts]
+  );
+
+  const assignedProducts = useMemo(
+    () =>
+      catalogProducts.filter((p) => {
+        const entry = currentRates[p.key];
+        return Boolean(entry) && entry.active !== false;
+      }),
+    [catalogProducts, currentRates]
+  );
+
+  const removedProducts = useMemo(
+    () =>
+      catalogProducts.filter((p) => {
+        const entry = currentRates[p.key];
+        return Boolean(entry) && entry.active === false;
+      }),
+    [catalogProducts, currentRates]
+  );
+
+  const unassignedProducts = useMemo(
+    () => activeCatalogForAdd.filter((p) => !currentRates[p.key]),
+    [activeCatalogForAdd, currentRates]
+  );
+
+  const addableProducts = useMemo(
+    () => [
+      ...unassignedProducts,
+      ...removedProducts.filter((p) => p.active !== false),
+    ],
+    [unassignedProducts, removedProducts]
   );
 
   const openEditProfile = () => {
@@ -192,11 +272,21 @@ export default function CustomerDetailScreen() {
   };
 
   const openRateModal = (productKey) => {
-    const product = getProductByKey(productKey);
-    const existing = customer.currentRates?.[product.key];
+    const product = getProductByKey(productKey, catalogProducts);
+    const existing = getLatestProductRate({
+      rateHistory,
+      currentRates,
+      productKey: product.key,
+    });
     setRateProductKey(product.key);
     setRateUnit(existing?.unit || product.defaultUnit);
-    setRateAmount(existing ? paiseToRupeesInput(existing.ratePaise) : '');
+    setRateAmount(
+      existing
+        ? paiseToRupeesInput(existing.ratePaise)
+        : product.defaultRatePaise
+          ? paiseToRupeesInput(product.defaultRatePaise)
+          : ''
+    );
     setRateEffectiveFrom(getTodayISODate());
     setRateError('');
     setRateModal(true);
@@ -210,15 +300,18 @@ export default function CustomerDetailScreen() {
       return;
     }
     if (!isValidISODate(rateEffectiveFrom)) {
-      setRateError('Enter effective date in YYYY-MM-DD format.');
+      setRateError('Please select a valid effective date from calendar.');
       return;
     }
+
+    const productObj = getProductByKey(rateProductKey, catalogProducts);
 
     setSavingRate(true);
     try {
       await setCustomerProductRate({
         customerId: customer.id,
         productKey: rateProductKey,
+        productLabel: productObj.label,
         unit: rateUnit,
         ratePaise: paise,
         effectiveFrom: rateEffectiveFrom,
@@ -226,7 +319,7 @@ export default function CustomerDetailScreen() {
       });
       setRateModal(false);
       setSuccessMsg(
-        'Rate updated! Purani entries aur bills ke amounts bilkul change nahi honge.'
+        `${productObj.label} rate saved! Purani entries aur bills ke amounts bilkul change nahi honge.`
       );
       await loadData(false);
     } catch (err) {
@@ -234,6 +327,42 @@ export default function CustomerDetailScreen() {
     } finally {
       setSavingRate(false);
     }
+  };
+
+  const openRemoveProductModal = (product) => {
+    setRemoveModalProduct(product);
+    setRemoveEffectiveDate(getTodayISODate());
+  };
+
+  const handleConfirmRemoveProduct = async () => {
+    if (!removeModalProduct) return;
+    setRemovingProduct(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      await removeCustomerProduct({
+        customerId: customer.id,
+        productKey: removeModalProduct.key,
+        effectiveFrom: removeEffectiveDate,
+      });
+      const label = removeModalProduct.label;
+      setRemoveModalProduct(null);
+      setSuccessMsg(
+        `${label} removed from ${formatIndianDateReadable(removeEffectiveDate)}. Purani entries, bills, aur payments safe hain.`
+      );
+      await loadData(false);
+    } catch (err) {
+      Alert.alert('Remove Failed', getFriendlyFirestoreError(err));
+    } finally {
+      setRemovingProduct(false);
+    }
+  };
+
+  const handleOpenDeliveryHistory = () => {
+    router.push({
+      pathname: '/(admin)/customer-history/[id]',
+      params: { id: customer.id, name: customer.name },
+    });
   };
 
   const handleCreateCustomerLogin = async () => {
@@ -305,7 +434,7 @@ export default function CustomerDetailScreen() {
     );
   }
 
-  const selectedProductObj = getProductByKey(rateProductKey);
+  const selectedProductObj = getProductByKey(rateProductKey, catalogProducts);
 
   return (
     <View style={styles.root}>
@@ -326,7 +455,7 @@ export default function CustomerDetailScreen() {
           <StateBanner type="success" message={successMsg} style={styles.gap} />
         ) : null}
 
-        {/* Profile Card */}
+        {/* Profile & Navigation Card (no long inline delivery list) */}
         <Card style={styles.gap}>
           <View style={styles.profileHeader}>
             <View style={{ flex: 1 }}>
@@ -355,13 +484,8 @@ export default function CustomerDetailScreen() {
           <View style={styles.quickActionRow}>
             <View style={{ flex: 1 }}>
               <PrimaryButton
-                title="Add Delivery"
-                onPress={() =>
-                  router.push({
-                    pathname: '/(admin)/deliveries',
-                    params: { customerId: customer.id },
-                  })
-                }
+                title="Delivery History"
+                onPress={handleOpenDeliveryHistory}
               />
             </View>
             <View style={{ flex: 1 }}>
@@ -379,8 +503,167 @@ export default function CustomerDetailScreen() {
           </View>
         </Card>
 
-        {/* Customer Login Access */}
+        {/* Manage Assigned Products */}
         <Card style={styles.gap}>
+          <Text style={styles.sectionTitle}>Customer Products & Rates</Text>
+          <Text style={styles.helperText}>
+            Sirf is customer ke assigned products dikhte hain. Product remove
+            karne se purani entries, bills ya payments delete nahi hote.
+          </Text>
+
+          {assignedProducts.length === 0 ? (
+            <Text style={styles.emptyProductText}>
+              Abhi koi product assigned nahi hai. Neeche se add karein.
+            </Text>
+          ) : (
+            assignedProducts.map((product, index) => {
+              const current = getLatestProductRate({
+                rateHistory,
+                currentRates,
+                productKey: product.key,
+              });
+              return (
+                <View key={product.key}>
+                  {index > 0 ? <View style={styles.divider} /> : null}
+                  <View style={styles.rateRow}>
+                    <View style={styles.rateIcon}>
+                      <Ionicons
+                        name={product.icon}
+                        size={18}
+                        color={COLORS.primary}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rateProductName}>
+                        {product.label} ({product.subtitle})
+                      </Text>
+                      <Text style={styles.rateValueText}>
+                        {formatINR(current.ratePaise)}{' '}
+                        {UNIT_FULL_LABELS[current.unit] || `/${current.unit}`} ·
+                        from {formatIndianDateReadable(current.effectiveFrom)}
+                      </Text>
+                    </View>
+                    <View style={styles.productBtnGroup}>
+                      <Pressable
+                        onPress={() => openRateModal(product.key)}
+                        style={styles.setRateBtn}
+                      >
+                        <Text style={styles.setRateBtnText}>Edit</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => openRemoveProductModal(product)}
+                        style={styles.removeBtn}
+                        accessibilityLabel={`Remove ${product.label}`}
+                      >
+                        <Ionicons
+                          name="close-circle-outline"
+                          size={18}
+                          color={COLORS.error}
+                        />
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              );
+            })
+          )}
+
+          {addableProducts.length > 0 ? (
+            <View style={styles.addProductsSection}>
+              <Text style={styles.addProductsTitle}>+ Add Product</Text>
+              <View style={styles.addChipRow}>
+                {addableProducts.map((prod) => {
+                  const isRemoved = currentRates[prod.key]?.active === false;
+                  return (
+                    <Pressable
+                      key={prod.key}
+                      onPress={() => openRateModal(prod.key)}
+                      style={styles.addProductChip}
+                    >
+                      <Ionicons name="add" size={14} color={COLORS.primary} />
+                      <Text style={styles.addProductChipText}>
+                        {prod.label}
+                        {isRemoved ? ' (Re-add)' : ''}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          {removedProducts.length > 0 ? (
+            <View style={styles.removedInfoBox}>
+              {removedProducts.map((p) => {
+                const entry = currentRates[p.key];
+                return (
+                  <Text key={p.key} style={styles.removedInfoText}>
+                    • {p.label} stopped from{' '}
+                    {formatIndianDateReadable(entry.removedFrom)} (past entries
+                    safe)
+                  </Text>
+                );
+              })}
+            </View>
+          ) : null}
+        </Card>
+
+        {/* Optional Collapsed Rate History */}
+        <Card style={styles.gap}>
+          <Pressable
+            onPress={() => setShowRateHistory((prev) => !prev)}
+            style={styles.collapseHeader}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="time-outline" size={18} color={COLORS.primary} />
+              <Text style={styles.collapseTitle}>
+                {showRateHistory
+                  ? 'Rate History chhupayein'
+                  : 'Rate History dekhein'}
+              </Text>
+            </View>
+            <Ionicons
+              name={showRateHistory ? 'chevron-up' : 'chevron-down'}
+              size={19}
+              color={COLORS.textMuted}
+            />
+          </Pressable>
+
+          {showRateHistory ? (
+            <View style={{ marginTop: SPACING.sm }}>
+              {rateHistory.length === 0 ? (
+                <Text style={styles.helperText}>
+                  No rate changes recorded yet.
+                </Text>
+              ) : (
+                rateHistory.map((item, idx) => (
+                  <View key={item.id}>
+                    {idx > 0 ? <View style={styles.divider} /> : null}
+                    <View style={styles.historyRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.historyProduct}>
+                          {item.productLabel ||
+                            getProductByKey(item.productKey, catalogProducts)
+                              .label}
+                        </Text>
+                        <Text style={styles.historyDate}>
+                          Effective from{' '}
+                          {formatIndianDateReadable(item.effectiveFrom)}
+                        </Text>
+                      </View>
+                      <Text style={styles.historyRate}>
+                        {formatINR(item.ratePaise)}/{item.unit}
+                      </Text>
+                    </View>
+                  </View>
+                ))
+              )}
+            </View>
+          ) : null}
+        </Card>
+
+        {/* Customer Login Access */}
+        <Card>
           <Text style={styles.sectionTitle}>Customer Login Access</Text>
           {customer.loginEmail ? (
             <View>
@@ -393,7 +676,8 @@ export default function CustomerDetailScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={styles.linkedEmail}>{customer.loginEmail}</Text>
                   <Text style={styles.linkedNote}>
-                    Customer can log in and view only their own bills & deliveries.
+                    Customer can log in and view only their own bills &
+                    deliveries.
                   </Text>
                 </View>
               </View>
@@ -422,78 +706,6 @@ export default function CustomerDetailScreen() {
                 }}
               />
             </View>
-          )}
-        </Card>
-
-        {/* Customer-Specific Product Rates */}
-        <Card style={styles.gap}>
-          <Text style={styles.sectionTitle}>Customer Product Rates</Text>
-          <Text style={styles.helperText}>
-            Set separate rates for this customer. Updating a rate only affects
-            entries on or after the chosen effective date.
-          </Text>
-
-          {PRODUCTS.map((product, index) => {
-            const current = customer.currentRates?.[product.key];
-            return (
-              <View key={product.key}>
-                {index > 0 ? <View style={styles.divider} /> : null}
-                <View style={styles.rateRow}>
-                  <View style={styles.rateIcon}>
-                    <Ionicons
-                      name={product.icon}
-                      size={18}
-                      color={COLORS.primary}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.rateProductName}>
-                      {product.label} ({product.subtitle})
-                    </Text>
-                    <Text style={styles.rateValueText}>
-                      {current
-                        ? `${formatINR(current.ratePaise)} ${UNIT_FULL_LABELS[current.unit] || `/${current.unit}`} · from ${formatIndianDateReadable(current.effectiveFrom)}`
-                        : 'Rate not set yet'}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => openRateModal(product.key)}
-                    style={styles.setRateBtn}
-                  >
-                    <Text style={styles.setRateBtnText}>
-                      {current ? 'Update' : 'Set Rate'}
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            );
-          })}
-        </Card>
-
-        {/* Immutable Rate History */}
-        <Card>
-          <Text style={styles.sectionTitle}>Rate History (Immutable)</Text>
-          {rateHistory.length === 0 ? (
-            <Text style={styles.helperText}>No rate changes recorded yet.</Text>
-          ) : (
-            rateHistory.map((item, idx) => (
-              <View key={item.id}>
-                {idx > 0 ? <View style={styles.divider} /> : null}
-                <View style={styles.historyRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.historyProduct}>
-                      {item.productLabel || getProductByKey(item.productKey).label}
-                    </Text>
-                    <Text style={styles.historyDate}>
-                      Effective from {formatIndianDateReadable(item.effectiveFrom)}
-                    </Text>
-                  </View>
-                  <Text style={styles.historyRate}>
-                    {formatINR(item.ratePaise)}/{item.unit}
-                  </Text>
-                </View>
-              </View>
-            ))
           )}
         </Card>
       </ScrollView>
@@ -548,7 +760,7 @@ export default function CustomerDetailScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Set / Update Rate Modal */}
+      {/* Add / Update Product Rate Modal */}
       <Modal
         visible={rateModal}
         transparent
@@ -562,7 +774,11 @@ export default function CustomerDetailScreen() {
           <View style={styles.modalSheet}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
-                Set {selectedProductObj.label} Rate
+                {currentRates[selectedProductObj.key]?.active === false
+                  ? `Re-add ${selectedProductObj.label}`
+                  : currentRates[selectedProductObj.key]
+                    ? `Update ${selectedProductObj.label} Rate`
+                    : `Add ${selectedProductObj.label}`}
               </Text>
               <Pressable onPress={() => setRateModal(false)} hitSlop={8}>
                 <Ionicons name="close" size={24} color={COLORS.textPrimary} />
@@ -609,12 +825,11 @@ export default function CustomerDetailScreen() {
                 leftIcon="pricetag-outline"
               />
 
-              <InputField
-                label="Effective From (YYYY-MM-DD)"
+              <CalendarDatePicker
+                label="Effective From"
+                title="Rate Effective Date"
                 value={rateEffectiveFrom}
-                onChangeText={setRateEffectiveFrom}
-                placeholder="YYYY-MM-DD"
-                leftIcon="calendar-outline"
+                onChange={setRateEffectiveFrom}
               />
 
               <Text style={styles.modalNote}>
@@ -623,13 +838,52 @@ export default function CustomerDetailScreen() {
               </Text>
 
               <PrimaryButton
-                title="Save Rate"
+                title="Save Product Rate"
                 onPress={handleSaveRate}
                 loading={savingRate}
               />
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Remove Product Modal (effective date) */}
+      <Modal
+        visible={Boolean(removeModalProduct)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setRemoveModalProduct(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                Remove {removeModalProduct?.label}
+              </Text>
+              <Pressable
+                onPress={() => setRemoveModalProduct(null)}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={24} color={COLORS.textPrimary} />
+              </Pressable>
+            </View>
+            <Text style={styles.helperText}>
+              Is product ki purani deliveries, bills aur payments delete nahi
+              honge. Chuni hui date se nayi entries band ho jayengi.
+            </Text>
+            <CalendarDatePicker
+              label="Removal Effective From"
+              title="Select Removal Date"
+              value={removeEffectiveDate}
+              onChange={setRemoveEffectiveDate}
+            />
+            <PrimaryButton
+              title={`Confirm Remove ${removeModalProduct?.label || ''}`}
+              onPress={handleConfirmRemoveProduct}
+              loading={removingProduct}
+            />
+          </View>
+        </View>
       </Modal>
 
       {/* Provision Customer Login Modal */}
@@ -780,6 +1034,11 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     marginBottom: SPACING.md,
   },
+  emptyProductText: {
+    fontSize: FONT_SIZES.sm,
+    color: COLORS.textMuted,
+    paddingVertical: SPACING.sm,
+  },
   loginLinkedBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -825,6 +1084,11 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     marginTop: 2,
   },
+  productBtnGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs + 2,
+  },
   setRateBtn: {
     backgroundColor: COLORS.primaryLight,
     borderWidth: 1,
@@ -835,6 +1099,64 @@ const styles = StyleSheet.create({
   },
   setRateBtnText: {
     fontSize: FONT_SIZES.xs,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  removeBtn: {
+    padding: 4,
+  },
+  addProductsSection: {
+    marginTop: SPACING.md,
+    paddingTop: SPACING.md,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderLight,
+  },
+  addProductsTitle: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+    marginBottom: SPACING.sm,
+  },
+  addChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.sm,
+  },
+  addProductChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs + 3,
+    borderRadius: RADII.full,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  addProductChipText: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  removedInfoBox: {
+    marginTop: SPACING.md,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADII.md,
+    padding: SPACING.sm + 2,
+    gap: 4,
+  },
+  removedInfoText: {
+    fontSize: FONT_SIZES.xs,
+    color: COLORS.textMuted,
+  },
+  collapseHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  collapseTitle: {
+    fontSize: FONT_SIZES.md,
     fontWeight: '700',
     color: COLORS.primary,
   },
@@ -874,7 +1196,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: RADII.xl,
     borderTopRightRadius: RADII.xl,
     padding: SPACING.xl,
-    maxHeight: '88%',
+    maxHeight: '90%',
   },
   modalHeader: {
     flexDirection: 'row',

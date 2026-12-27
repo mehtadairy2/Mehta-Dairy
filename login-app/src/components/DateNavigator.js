@@ -1,14 +1,17 @@
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../constants/theme';
 import {
+  formatIndianDate,
   formatIndianDateReadable,
-  getTodayISODate,
   isToday,
   shiftISODate,
 } from '../utils/date';
+import { CalendarModal } from './CalendarDatePicker';
 
 export default function DateNavigator({ date, onChange }) {
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const today = isToday(date);
 
   return (
@@ -23,13 +26,23 @@ export default function DateNavigator({ date, onChange }) {
       </Pressable>
 
       <Pressable
-        onPress={() => onChange(getTodayISODate())}
+        onPress={() => setCalendarOpen(true)}
         style={styles.center}
-        accessibilityLabel="Reset to today"
+        accessibilityLabel="Open calendar date picker"
       >
-        <Text style={styles.dateText}>{formatIndianDateReadable(date)}</Text>
+        <View style={styles.dateLine}>
+          <Ionicons
+            name="calendar-outline"
+            size={15}
+            color={COLORS.primary}
+            style={{ marginRight: 5 }}
+          />
+          <Text style={styles.dateText}>{formatIndianDateReadable(date)}</Text>
+        </View>
         <Text style={styles.subText}>
-          {today ? 'Aaj (Today)' : 'Tap for Today'}
+          {today
+            ? `Aaj · ${formatIndianDate(date)}`
+            : `${formatIndianDate(date)} · Tap for calendar`}
         </Text>
       </Pressable>
 
@@ -41,6 +54,14 @@ export default function DateNavigator({ date, onChange }) {
       >
         <Ionicons name="chevron-forward" size={20} color={COLORS.textPrimary} />
       </Pressable>
+
+      <CalendarModal
+        visible={calendarOpen}
+        selectedDate={date}
+        onSelectDate={onChange}
+        onClose={() => setCalendarOpen(false)}
+        title="Pick Delivery Date"
+      />
     </View>
   );
 }
@@ -71,6 +92,10 @@ const styles = StyleSheet.create({
   center: {
     alignItems: 'center',
     paddingHorizontal: SPACING.sm,
+  },
+  dateLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   dateText: {
     fontSize: FONT_SIZES.md,

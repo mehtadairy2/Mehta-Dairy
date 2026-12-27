@@ -44,8 +44,9 @@ service cloud.firestore {
       return value in ['subah', 'shaam'];
     }
 
+    // Allows standard keys ('doodh', 'dahi', 'chhaach', 'ghee') and safe custom product slugs.
     function isValidProductKey(value) {
-      return value in ['doodh', 'dahi', 'chhaach', 'ghee'];
+      return value is string && value.matches('^[a-z0-9][a-z0-9_-]{1,49}$');
     }
 
     function isValidUnit(value) {
@@ -105,6 +106,22 @@ service cloud.firestore {
         && request.resource.data.role == 'customer'
         && !('password' in request.resource.data);
 
+      allow delete: if false;
+    }
+
+    // Custom product catalog:
+    // - Signed-in active users (Admin & Customer) can read product metadata.
+    // - Only Admin can create, rename/edit, or soft-deactivate custom products.
+    // - Hard deletes are blocked so historical references remain intact.
+    match /products/{productKey} {
+      allow read: if isAdmin() || (hasUserDoc() && userDoc().active == true);
+      allow create, update: if isAdmin()
+        && isValidProductKey(productKey)
+        && request.resource.data.key == productKey
+        && request.resource.data.label is string
+        && request.resource.data.label.size() > 0
+        && isValidUnit(request.resource.data.defaultUnit)
+        && request.resource.data.active is bool;
       allow delete: if false;
     }
 

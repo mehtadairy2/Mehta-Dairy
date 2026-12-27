@@ -127,3 +127,16 @@ export function formatBillingMonthLabel(billingMonth) {
 export function isToday(isoDate) {
   return isoDate === getTodayISODate();
 }
+
+export function getMonthDateRange(billingMonth) {
+  const safeMonth = isValidBillingMonth(billingMonth)
+    ? billingMonth
+    : getCurrentBillingMonth();
+  const [y, m] = safeMonth.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    fromDate: `${y}-${pad2(m)}-01`,
+    toDate: `${y}-${pad2(m)}-${pad2(lastDay)}`,
+  };
+}
+

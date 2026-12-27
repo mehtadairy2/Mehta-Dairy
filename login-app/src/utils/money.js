@@ -110,3 +110,215 @@ export function computeBillSummary(deliveries = [], payments = []) {
     milkLitres: Math.round(milkLitres * 1000) / 1000,
   };
 }
+
+/**
+ * Groups monthly delivery entries by (productKey, unit, unitRatePaise) so
+ * mid-month rate changes stay mathematically exact without hiding any rate.
+ */
+export function buildMonthlyProductBreakdown(deliveries = []) {
+  const groups = new Map();
+
+  for (const item of deliveries) {
+    const productKey = item.productKey || 'custom';
+    const productName = item.productName || productKey;
+    const unit = item.unit || 'item';
+    const unitRatePaise = Math.round(Number(item.unitRatePaise) || 0);
+    const quantity = Number(item.quantity) || 0;
+    const totalAmountPaise = Math.round(Number(item.totalAmountPaise) || 0);
+    const isMilk = productKey === 'doodh';
+
+    const key = `${productKey}|${unit}|${unitRatePaise}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        productKey,
+        productName,
+        unit,
+        unitRatePaise,
+        quantity: 0,
+        totalAmountPaise: 0,
+        entryCount: 0,
+        isMilk,
+      });
+    }
+
+    const bucket = groups.get(key);
+    bucket.quantity = Math.round((bucket.quantity + quantity) * 1000) / 1000;
+    bucket.totalAmountPaise += totalAmountPaise;
+    bucket.entryCount += 1;
+  }
+
+  const allItems = Array.from(groups.values());
+  const milkItems = allItems
+    .filter((i) => i.isMilk)
+    .sort((a, b) => a.unitRatePaise - b.unitRatePaise);
+  const otherProductItems = allItems
+    .filter((i) => !i.isMilk)
+    .sort((a, b) => {
+      const nameDiff = String(a.productName).localeCompare(String(b.productName));
+      return nameDiff !== 0 ? nameDiff : a.unitRatePaise - b.unitRatePaise;
+    });
+
+  const milkTotalQty = Math.round(
+    milkItems.reduce((sum, i) => sum + i.quantity, 0) * 1000
+  ) / 1000;
+  const milkTotalPaise = milkItems.reduce(
+    (sum, i) => sum + i.totalAmountPaise,
+    0
+  );
+  const otherTotalPaise = otherProductItems.reduce(
+    (sum, i) => sum + i.totalAmountPaise,
+    0
+  );
+
+  return {
+    milkItems,
+    otherProductItems,
+    milkTotalQty,
+    milkTotalPaise,
+    otherTotalPaise,
+    grandTotalPaise: milkTotalPaise + otherTotalPaise,
+  };
+}
+
+/**
+ * Groups delivery entries into one card object per date (newest first),
+ * keeping Subah milk, Shaam milk, and extra/custom products separate.
+ */
+export function groupDeliveriesByDate(deliveries = []) {
+  const byDate = new Map();
+
+  for (const item of deliveries) {
+    const dateKey = String(item.date || '');
+    if (!dateKey) continue;
+
+    if (!byDate.has(dateKey)) {
+      byDate.set(dateKey, {
+        date: dateKey,
+        subahMilk: [],
+        shaamMilk: [],
+        otherProducts: [],
+        dayTotalPaise: 0,
+      });
+    }
+
+    const card = byDate.get(dateKey);
+    card.dayTotalPaise += Math.round(Number(item.totalAmountPaise) || 0);
+
+    if (item.productKey === 'doodh') {
+      if (item.shift === 'shaam') {
+        card.shaamMilk.push(item);
+      } else {
+        card.subahMilk.push(item);
+      }
+    } else {
+      card.otherProducts.push(item);
+    }
+  }
+
+  return Array.from(byDate.values()).sort((a, b) =>
+    b.date.localeCompare(a.date)
+  );
+}
+
+/**
+ * Computes previous unpaid carry-forward balance strictly without double counting.
+ * Each payment is subtracted ONLY from its own `billingMonth`.
+ * Fully paid previous months (balance <= 0) are excluded from carry-forward.
+ *
+ * Formula:
+ *   totalDuePaise = previousUnpaidBalancePaise + currentMonthTotalPaise - currentMonthPaidPaise
+ */
+export function computeCarryForwardSummary(
+  allDeliveries = [],
+  allPayments = [],
+  selectedMonth
+) {
+  const byMonth = new Map();
+
+  const ensureBucket = (month) => {
+    if (!byMonth.has(month)) {
+      byMonth.set(month, {
+        billingMonth: month,
+        totalAmountPaise: 0,
+        paidAmountPaise: 0,
+        balanceAmountPaise: 0,
+      });
+    }
+    return byMonth.get(month);
+  };
+
+  for (const item of allDeliveries) {
+    const m = String(item.billingMonth || item.date?.slice(0, 7) || '');
+    if (!m) continue;
+    ensureBucket(m).totalAmountPaise += Math.round(
+      Number(item.totalAmountPaise) || 0
+    );
+  }
+
+  for (const pay of allPayments) {
+    const m = String(pay.billingMonth || pay.date?.slice(0, 7) || '');
+    if (!m) continue;
+    ensureBucket(m).paidAmountPaise += Math.round(
+      Number(pay.amountPaise) || 0
+    );
+  }
+
+  const previousUnpaidMonths = [];
+  const previousNonZeroMonths = [];
+  let previousUnpaidBalancePaise = 0;
+  let previousAdvancePaise = 0;
+
+  for (const bucket of byMonth.values()) {
+    bucket.balanceAmountPaise =
+      bucket.totalAmountPaise - bucket.paidAmountPaise;
+    if (bucket.billingMonth < selectedMonth && bucket.balanceAmountPaise !== 0) {
+      previousNonZeroMonths.push(bucket);
+      if (bucket.balanceAmountPaise > 0) {
+        previousUnpaidMonths.push(bucket);
+        previousUnpaidBalancePaise += bucket.balanceAmountPaise;
+      } else {
+        previousAdvancePaise += Math.abs(bucket.balanceAmountPaise);
+      }
+    }
+  }
+
+  previousUnpaidMonths.sort((a, b) =>
+    b.billingMonth.localeCompare(a.billingMonth)
+  );
+  previousNonZeroMonths.sort((a, b) =>
+    b.billingMonth.localeCompare(a.billingMonth)
+  );
+
+  // Positive = net unpaid baaki carried forward; negative = net advance credit subtracted from current bill.
+  const previousNetBalancePaise =
+    previousUnpaidBalancePaise - previousAdvancePaise;
+
+  const currentBucket = byMonth.get(selectedMonth) || {
+    billingMonth: selectedMonth,
+    totalAmountPaise: 0,
+    paidAmountPaise: 0,
+    balanceAmountPaise: 0,
+  };
+
+  const totalDuePaise =
+    previousNetBalancePaise +
+    currentBucket.totalAmountPaise -
+    currentBucket.paidAmountPaise;
+
+  return {
+    previousUnpaidMonths,
+    previousNonZeroMonths,
+    previousUnpaidBalancePaise,
+    previousAdvancePaise,
+    previousNetBalancePaise,
+    currentMonthTotalPaise: currentBucket.totalAmountPaise,
+    currentMonthPaidPaise: currentBucket.paidAmountPaise,
+    currentMonthBalancePaise:
+      currentBucket.totalAmountPaise - currentBucket.paidAmountPaise,
+    totalDuePaise,
+  };
+}
+
+
+
