@@ -1,0 +1,182 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasUserDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // Server-verified admin check: prefers custom Auth claim, falls back to active users/{uid} doc.
+    // Non-admins can NEVER write role='admin' in users/{uid} (see rules below).
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.role == 'admin' ||
+        (hasUserDoc() && userDoc().role == 'admin' && userDoc().active == true)
+      );
+    }
+
+    function isOwnCustomer(customerId) {
+      return hasUserDoc()
+        && userDoc().role == 'customer'
+        && userDoc().active == true
+        && userDoc().customerId == customerId;
+    }
+
+    function isValidDateString(value) {
+      return value is string && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidBillingMonth(value) {
+      return value is string && value.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isValidShift(value) {
+      return value in ['subah', 'shaam'];
+    }
+
+    function isValidProductKey(value) {
+      return value in ['doodh', 'dahi', 'chhaach', 'ghee'];
+    }
+
+    function isValidUnit(value) {
+      return value in ['litre', 'kg', 'item'];
+    }
+
+    function isValidPaymentMethod(value) {
+      return value in ['cash', 'upi', 'other'];
+    }
+
+    function isValidDelivery(data) {
+      return data.customerId is string
+        && data.customerId.size() > 0
+        && data.operationId is string
+        && isValidDateString(data.date)
+        && isValidBillingMonth(data.billingMonth)
+        && data.billingMonth == data.date[0:7]
+        && isValidShift(data.shift)
+        && isValidProductKey(data.productKey)
+        && isValidUnit(data.unit)
+        && data.quantity is number
+        && data.quantity > 0
+        && data.unitRatePaise is int
+        && data.unitRatePaise >= 0
+        && data.totalAmountPaise is int
+        && data.totalAmountPaise >= 0;
+    }
+
+    function isValidPayment(data) {
+      return data.customerId is string
+        && data.customerId.size() > 0
+        && data.operationId is string
+        && isValidDateString(data.date)
+        && isValidBillingMonth(data.billingMonth)
+        && isValidPaymentMethod(data.method)
+        && data.amountPaise is int
+        && data.amountPaise > 0;
+    }
+
+    // Users collection:
+    // - Users can read their own profile.
+    // - Admins can read all user profiles and create/update customer user records ONLY.
+    // - Nobody can promote themselves or another user to 'admin' from the client SDK.
+    //   Bootstrap the first admin via Firebase Console or Admin SDK custom claims.
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+
+      allow create: if isAdmin()
+        && request.resource.data.role == 'customer'
+        && request.resource.data.customerId is string
+        && request.resource.data.customerId.size() > 0
+        && request.resource.data.uid == uid
+        && !('password' in request.resource.data);
+
+      allow update: if isAdmin()
+        && resource.data.role == 'customer'
+        && request.resource.data.role == 'customer'
+        && !('password' in request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // Customers & immutable rate history:
+    // - Admins manage customers and append rate history.
+    // - Customers can ONLY read their own customer document and rate history.
+    match /customers/{customerId} {
+      allow read: if isAdmin() || isOwnCustomer(customerId);
+      allow create, update: if isAdmin()
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.active is bool;
+      allow delete: if false;
+
+      match /rateHistory/{rateId} {
+        allow read: if isAdmin() || isOwnCustomer(customerId);
+        allow create: if isAdmin()
+          && request.resource.data.customerId == customerId
+          && isValidProductKey(request.resource.data.productKey)
+          && isValidUnit(request.resource.data.unit)
+          && request.resource.data.ratePaise is int
+          && request.resource.data.ratePaise >= 0
+          && isValidDateString(request.resource.data.effectiveFrom);
+        // Rate history is append-only / immutable.
+        allow update, delete: if false;
+      }
+    }
+
+    // Deliveries & extra sales (document ID = idempotent operationId):
+    match /deliveries/{operationId} {
+      allow read: if isAdmin() || isOwnCustomer(resource.data.customerId);
+      allow create: if isAdmin()
+        && request.resource.data.operationId == operationId
+        && isValidDelivery(request.resource.data);
+      allow update: if isAdmin()
+        && resource.data.customerId == request.resource.data.customerId
+        && resource.data.operationId == request.resource.data.operationId
+        && isValidDelivery(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Payments against a specific billing month (document ID = idempotent operationId):
+    match /payments/{operationId} {
+      allow read: if isAdmin() || isOwnCustomer(resource.data.customerId);
+      allow create: if isAdmin()
+        && request.resource.data.operationId == operationId
+        && isValidPayment(request.resource.data);
+      allow update: if isAdmin()
+        && resource.data.customerId == request.resource.data.customerId
+        && resource.data.operationId == request.resource.data.operationId
+        && isValidPayment(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Monthly bill summaries (doc ID = "{customerId}_{billingMonth}"):
+    match /monthlyBills/{billId} {
+      allow read: if isAdmin() || isOwnCustomer(resource.data.customerId);
+      allow create, update: if isAdmin()
+        && request.resource.data.customerId is string
+        && isValidBillingMonth(request.resource.data.billingMonth)
+        && billId == (request.resource.data.customerId + '_' + request.resource.data.billingMonth)
+        && request.resource.data.totalAmountPaise is int
+        && request.resource.data.totalAmountPaise >= 0
+        && request.resource.data.paidAmountPaise is int
+        && request.resource.data.paidAmountPaise >= 0
+        && request.resource.data.balanceAmountPaise == (request.resource.data.totalAmountPaise - request.resource.data.paidAmountPaise);
+      allow delete: if isAdmin();
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
