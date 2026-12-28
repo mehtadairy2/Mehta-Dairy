@@ -4,7 +4,6 @@ import {
   formatQuantityWithUnit,
   formatUnitShort,
   getProductByKey,
-  SHIFT_LABELS,
 } from '../constants/products';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../constants/theme';
 import { formatIndianDate, formatIndianDateReadable } from '../utils/date';
@@ -60,6 +59,41 @@ function MilkShiftRow({ label, badgeBg, badgeColor, entry, onEdit, onDelete }) {
   );
 }
 
+function groupOtherEntriesByProduct(entries = [], catalogProducts = []) {
+  const byProduct = new Map();
+
+  for (const entry of entries) {
+    const key = String(entry.productKey || entry.productName || 'other');
+    const product = getProductByKey(entry.productKey, catalogProducts);
+
+    if (!byProduct.has(key)) {
+      byProduct.set(key, {
+        key,
+        label: entry.productName || product.label,
+        icon: product.icon,
+        entries: [],
+        subtotalPaise: 0,
+      });
+    }
+
+    const group = byProduct.get(key);
+    group.entries.push(entry);
+    group.subtotalPaise += Math.round(Number(entry.totalAmountPaise) || 0);
+  }
+
+  return Array.from(byProduct.values())
+    .map((group) => ({
+      ...group,
+      entries: [...group.entries].sort((a, b) => {
+        const aMs = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+        const bMs = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+        if (aMs !== bMs) return aMs - bMs;
+        return String(a.id || '').localeCompare(String(b.id || ''));
+      }),
+    }))
+    .sort((a, b) => String(a.label).localeCompare(String(b.label)));
+}
+
 export default function DailyDeliveryCard({
   dayGroup,
   catalogProducts = [],
@@ -70,6 +104,9 @@ export default function DailyDeliveryCard({
   const hasMilk =
     dayGroup.subahMilk.length > 0 || dayGroup.shaamMilk.length > 0;
   const hasOther = dayGroup.otherProducts.length > 0;
+  const otherProductGroups = hasOther
+    ? groupOtherEntriesByProduct(dayGroup.otherProducts, catalogProducts)
+    : [];
 
   return (
     <View style={styles.card}>
@@ -148,39 +185,95 @@ export default function DailyDeliveryCard({
             </Text>
           </View>
 
-          {dayGroup.otherProducts.map((entry) => {
-            const product = getProductByKey(entry.productKey, catalogProducts);
+          {otherProductGroups.map((group) => {
+            if (group.entries.length === 1) {
+              const entry = group.entries[0];
+              return (
+                <View key={group.key} style={styles.itemRow}>
+                  <View style={styles.prodIcon}>
+                    <Ionicons
+                      name={group.icon}
+                      size={15}
+                      color={COLORS.eveningText}
+                    />
+                  </View>
 
-            return (
-              <View key={entry.id} style={styles.itemRow}>
-                <View style={styles.prodIcon}>
-                  <Ionicons
-                    name={product.icon}
-                    size={15}
-                    color={COLORS.eveningText}
+                  <View style={styles.itemMain}>
+                    <Text style={styles.itemTitle} numberOfLines={1}>
+                      {entry.productName || group.label}
+                    </Text>
+                    <Text style={styles.itemSub} numberOfLines={2}>
+                      {formatQuantityWithUnit(entry.quantity, entry.unit)} ×{' '}
+                      {formatINR(entry.unitRatePaise)}
+                      {entry.note ? ` · ${entry.note}` : ''}
+                    </Text>
+                  </View>
+
+                  <Text style={styles.itemAmount}>
+                    {formatINR(entry.totalAmountPaise)}
+                  </Text>
+                  <EntryActions
+                    entry={entry}
+                    onEdit={onEditEntry}
+                    onDelete={onDeleteEntry}
                   />
                 </View>
+              );
+            }
 
-                <View style={styles.itemMain}>
-                  <Text style={styles.itemTitle} numberOfLines={1}>
-                    {entry.productName || product.label}
-                  </Text>
-                  <Text style={styles.itemSub} numberOfLines={2}>
-                    {SHIFT_LABELS[entry.shift] || entry.shift} ·{' '}
-                    {formatQuantityWithUnit(entry.quantity, entry.unit)} ×{' '}
-                    {formatINR(entry.unitRatePaise)}
-                    {entry.note ? ` · ${entry.note}` : ''}
+            return (
+              <View key={group.key} style={styles.prodGroupBox}>
+                <View style={styles.prodGroupHeader}>
+                  <View style={styles.prodIcon}>
+                    <Ionicons
+                      name={group.icon}
+                      size={15}
+                      color={COLORS.eveningText}
+                    />
+                  </View>
+
+                  <View style={styles.prodGroupTitleWrap}>
+                    <Text style={styles.itemTitle} numberOfLines={1}>
+                      {group.label}
+                    </Text>
+                    <View style={styles.countBadge}>
+                      <Text style={styles.countBadgeText}>
+                        {group.entries.length} entries
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Text style={styles.groupSubtotal}>
+                    {formatINR(group.subtotalPaise)}
                   </Text>
                 </View>
 
-                <Text style={styles.itemAmount}>
-                  {formatINR(entry.totalAmountPaise)}
-                </Text>
-                <EntryActions
-                  entry={entry}
-                  onEdit={onEditEntry}
-                  onDelete={onDeleteEntry}
-                />
+                <View style={styles.prodGroupEntries}>
+                  {group.entries.map((entry, idx) => (
+                    <View key={entry.id} style={styles.groupEntryRow}>
+                      <Text style={styles.entryIndex}>#{idx + 1}</Text>
+                      <View style={styles.itemMain}>
+                        <Text style={styles.entryQtyText}>
+                          {formatQuantityWithUnit(entry.quantity, entry.unit)} ×{' '}
+                          {formatINR(entry.unitRatePaise)}
+                        </Text>
+                        {entry.note ? (
+                          <Text style={styles.itemSub} numberOfLines={1}>
+                            {entry.note}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.entryAmountText}>
+                        {formatINR(entry.totalAmountPaise)}
+                      </Text>
+                      <EntryActions
+                        entry={entry}
+                        onEdit={onEditEntry}
+                        onDelete={onDeleteEntry}
+                      />
+                    </View>
+                  ))}
+                </View>
               </View>
             );
           })}
@@ -295,6 +388,72 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.eveningBg,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  prodGroupBox: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    borderRadius: RADII.md,
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: SPACING.xs + 3,
+    marginVertical: SPACING.xs,
+  },
+  prodGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  prodGroupTitleWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs + 2,
+    flexWrap: 'wrap',
+  },
+  countBadge: {
+    backgroundColor: COLORS.eveningBg,
+    paddingHorizontal: SPACING.xs + 3,
+    paddingVertical: 2,
+    borderRadius: RADII.full,
+  },
+  countBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.eveningText,
+  },
+  groupSubtotal: {
+    fontSize: FONT_SIZES.sm + 1,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  prodGroupEntries: {
+    marginTop: SPACING.xs + 2,
+    paddingTop: SPACING.xs,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderLight,
+    gap: 2,
+  },
+  groupEntryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    gap: SPACING.xs + 2,
+  },
+  entryIndex: {
+    minWidth: 22,
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.textMuted,
+  },
+  entryQtyText: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
+  },
+  entryAmountText: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
   },
   itemMain: {
     flex: 1,

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -9,6 +9,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import {
@@ -34,7 +35,6 @@ import {
   formatUnitShort,
   getProductByKey,
   mergeProductsCatalog,
-  SHIFTS,
 } from '../../../constants/products';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../../../constants/theme';
 import {
@@ -45,10 +45,12 @@ import {
   isProductActiveOnDate,
   listCustomProducts,
   listDeliveriesForCustomer,
+  recordDelivery,
   resolveEffectiveRate,
   updateDelivery,
   upsertDelivery,
 } from '../../../services/dairyService';
+import { createOperationId } from '../../../utils/id';
 import {
   formatBillingMonthLabel,
   formatIndianDate,
@@ -66,6 +68,13 @@ import {
   parseQuantity,
 } from '../../../utils/money';
 
+function formatQtyText(num) {
+  if (!Number.isFinite(num) || num <= 0) return '';
+  return Number.isInteger(num)
+    ? String(num)
+    : Number(num).toFixed(3).replace(/\.?0+$/, '');
+}
+
 export default function CustomerDeliveryHistoryScreen() {
   const { id, name: passedName } = useLocalSearchParams();
   const navigation = useNavigation();
@@ -82,15 +91,11 @@ export default function CustomerDeliveryHistoryScreen() {
   const [rateHistory, setRateHistory] = useState([]);
   const [allDeliveries, setAllDeliveries] = useState([]);
 
-  // Draft date filter inputs (only take effect when Submit / ✓ is tapped!)
+  // From–To date filter (only applies when ✓ Submit is tapped)
   const [draftFromDate, setDraftFromDate] = useState(initialRange.fromDate);
   const [draftToDate, setDraftToDate] = useState(initialRange.toDate);
   const [filterError, setFilterError] = useState('');
-
-  // Currently applied range driving BOTH cards AND sticky total card
   const [appliedRange, setAppliedRange] = useState(initialRange);
-
-  // Compact calendar modal state: null | 'from' | 'to'
   const [pickerTarget, setPickerTarget] = useState(null);
   const [stickyExpanded, setStickyExpanded] = useState(false);
   const [stickyHeight, setStickyHeight] = useState(110);
@@ -100,16 +105,24 @@ export default function CustomerDeliveryHistoryScreen() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Add / Edit Delivery Modal
-  const [entryModal, setEntryModal] = useState(false);
-  const [editingEntry, setEditingEntry] = useState(null);
-  const [entryDate, setEntryDate] = useState(getTodayISODate());
-  const [entryShift, setEntryShift] = useState('subah');
-  const [entryProductKey, setEntryProductKey] = useState('doodh');
-  const [entryQty, setEntryQty] = useState('1');
-  const [entryNote, setEntryNote] = useState('');
-  const [entryError, setEntryError] = useState('');
-  const [savingEntry, setSavingEntry] = useState(false);
+  // Unified Easy Form Modal ('milk' tab = Doodh Subah/Shaam synced with Home | 'other' tab = Dahi/Chhaach/Ghee/Custom)
+  const [formOpen, setFormOpen] = useState(false);
+  const [formTab, setFormTab] = useState('milk'); // 'milk' | 'other'
+  const [formDate, setFormDate] = useState(getTodayISODate());
+  const [formError, setFormError] = useState('');
+  const [savingForm, setSavingForm] = useState(false);
+
+  // Doodh tab state (both Subah & Shaam synced with Admin Home!)
+  const [milkSubahQty, setMilkSubahQty] = useState('');
+  const [milkShaamQty, setMilkShaamQty] = useState('');
+
+  // Other Products tab state (no Subah/Shaam shift UI — multiple entries per day allowed)
+  const [editingOtherEntry, setEditingOtherEntry] = useState(null);
+  const [otherProductKey, setOtherProductKey] = useState('');
+  const [otherQty, setOtherQty] = useState('1');
+  const [otherNote, setOtherNote] = useState('');
+  // Unique idempotency key per new entry form open (prevents double-tap dupes, allows multiple purchases/day)
+  const pendingOtherOpIdRef = useRef(null);
 
   const displayName =
     customer?.name || (typeof passedName === 'string' ? passedName : '');
@@ -166,7 +179,6 @@ export default function CustomerDeliveryHistoryScreen() {
 
   const currentRates = customer?.currentRates || {};
 
-  // Standard + custom products + any legacy keys saved on this customer
   const catalogProducts = useMemo(() => {
     const merged = mergeProductsCatalog(customProducts, {
       includeInactive: true,
@@ -189,7 +201,6 @@ export default function CustomerDeliveryHistoryScreen() {
     return [...merged, ...extras];
   }, [customProducts, currentRates]);
 
-  // Inclusive range filter driven ONLY by appliedRange (never draft inputs).
   const filteredDeliveries = useMemo(
     () =>
       allDeliveries.filter(
@@ -210,7 +221,6 @@ export default function CustomerDeliveryHistoryScreen() {
   const stickyTotals = useMemo(() => {
     const previousDeliveries = [];
     const currentMonthDeliveries = [];
-    const otherDeliveries = [];
 
     let grandTotalPaise = 0;
     let milkLitres = 0;
@@ -225,8 +235,6 @@ export default function CustomerDeliveryHistoryScreen() {
         previousDeliveries.push(item);
       } else if (m === currentMonth) {
         currentMonthDeliveries.push(item);
-      } else {
-        otherDeliveries.push(item);
       }
     }
 
@@ -259,12 +267,401 @@ export default function CustomerDeliveryHistoryScreen() {
       allBreakdown,
       hasPrev: previousDeliveries.length > 0,
       hasCurr: currentMonthDeliveries.length > 0,
-      hasOther: otherDeliveries.length > 0,
       prevInlineText: summarizeInline(prevBreakdown),
       currInlineText: summarizeInline(currBreakdown),
       allInlineText: summarizeInline(allBreakdown),
     };
   }, [filteredDeliveries, dateGroups.length, currentMonth]);
+
+  // Helper to read existing Doodh entries for any date so Easy Form stays synced with Admin Home!
+  const getMilkEntriesForDate = useCallback(
+    (isoDate) => {
+      const subah = [];
+      const shaam = [];
+      for (const item of allDeliveries) {
+        if (item.date === isoDate && item.productKey === 'doodh') {
+          if (item.shift === 'shaam') shaam.push(item);
+          else subah.push(item);
+        }
+      }
+      const sumQty = (arr) =>
+        Math.round(arr.reduce((s, x) => s + (Number(x.quantity) || 0), 0) * 1000) /
+        1000;
+      return {
+        subah,
+        shaam,
+        subahText: subah.length > 0 ? formatQtyText(sumQty(subah)) : '',
+        shaamText: shaam.length > 0 ? formatQtyText(sumQty(shaam)) : '',
+      };
+    },
+    [allDeliveries]
+  );
+
+  const loadMilkDraftForDate = useCallback(
+    (isoDate) => {
+      const existing = getMilkEntriesForDate(isoDate);
+      setMilkSubahQty(existing.subahText);
+      setMilkShaamQty(existing.shaamText);
+    },
+    [getMilkEntriesForDate]
+  );
+
+  const getEligibleOtherProductsForDate = useCallback(
+    (isoDate) =>
+      catalogProducts.filter((p) => {
+        if (p.key === 'doodh') return false;
+        const entry = currentRates[p.key];
+        return Boolean(entry) && isProductActiveOnDate(entry, isoDate);
+      }),
+    [catalogProducts, currentRates]
+  );
+
+  const openEasyForm = (tab = 'milk', targetDate = '') => {
+    const safeDate =
+      (typeof targetDate === 'string' &&
+        isValidISODate(targetDate) &&
+        targetDate) ||
+      getTodayISODate();
+
+    setFormError('');
+    setEditingOtherEntry(null);
+    pendingOtherOpIdRef.current = createOperationId('del');
+    setFormDate(safeDate);
+    loadMilkDraftForDate(safeDate);
+
+    const eligibleOthers = getEligibleOtherProductsForDate(safeDate);
+    if (eligibleOthers.length > 0) {
+      setOtherProductKey(eligibleOthers[0].key);
+      setOtherQty(String(eligibleOthers[0].quickQuantities?.[0] || 1));
+    } else {
+      setOtherProductKey('');
+      setOtherQty('1');
+    }
+    setOtherNote('');
+
+    setFormTab(tab);
+    setFormOpen(true);
+  };
+
+  const openEditEntry = (entry) => {
+    setFormError('');
+    setFormDate(entry.date);
+
+    if (entry.productKey === 'doodh') {
+      setEditingOtherEntry(null);
+      loadMilkDraftForDate(entry.date);
+      setFormTab('milk');
+    } else {
+      setEditingOtherEntry(entry);
+      setOtherProductKey(entry.productKey);
+      setOtherQty(String(entry.quantity));
+      setOtherNote(entry.note || '');
+      setFormTab('other');
+    }
+    setFormOpen(true);
+  };
+
+  const handleFormDateChange = (nextDate) => {
+    setFormDate(nextDate);
+    setFormError('');
+    loadMilkDraftForDate(nextDate);
+    if (!editingOtherEntry) {
+      const eligibleOthers = getEligibleOtherProductsForDate(nextDate);
+      if (!eligibleOthers.some((p) => p.key === otherProductKey)) {
+        setOtherProductKey(eligibleOthers[0]?.key || '');
+      }
+    }
+  };
+
+  const milkRateForFormDate = useMemo(
+    () =>
+      resolveEffectiveRate({
+        rateHistory,
+        currentRates,
+        productKey: 'doodh',
+        deliveryDate: formDate,
+      }),
+    [rateHistory, currentRates, formDate]
+  );
+
+  const milkExistingOnFormDate = useMemo(
+    () => getMilkEntriesForDate(formDate),
+    [getMilkEntriesForDate, formDate]
+  );
+
+  const eligibleOthersForFormDate = useMemo(
+    () => getEligibleOtherProductsForDate(formDate),
+    [getEligibleOtherProductsForDate, formDate]
+  );
+
+  const otherActiveRate = useMemo(() => {
+    if (editingOtherEntry) {
+      return {
+        ratePaise: editingOtherEntry.unitRatePaise,
+        unit: editingOtherEntry.unit,
+      };
+    }
+    if (!otherProductKey) return null;
+    return resolveEffectiveRate({
+      rateHistory,
+      currentRates,
+      productKey: otherProductKey,
+      deliveryDate: formDate,
+    });
+  }, [editingOtherEntry, rateHistory, currentRates, otherProductKey, formDate]);
+
+  const otherProductObj = getProductByKey(otherProductKey, catalogProducts);
+  const parsedOtherQty = parseQuantity(otherQty);
+  const otherPreviewPaise =
+    otherActiveRate && Number.isFinite(parsedOtherQty)
+      ? calculateLineTotalPaise(parsedOtherQty, otherActiveRate.ratePaise)
+      : 0;
+
+  const executeMilkFormSave = async (ops) => {
+    setSavingForm(true);
+    setFormError('');
+    const summaryParts = [];
+
+    try {
+      for (const op of ops) {
+        if (op.type === 'delete') {
+          await deleteDelivery(op.entryId);
+          summaryParts.push(
+            `${op.shift === 'subah' ? 'Subah' : 'Shaam'} deleted`
+          );
+        } else {
+          const res = await upsertDelivery({
+            customerId: customer.id,
+            customerName: customer.name,
+            date: formDate,
+            shift: op.shift,
+            productKey: 'doodh',
+            productName: op.rateObj.productLabel || 'Doodh',
+            category: 'milk',
+            quantity: op.qty,
+            unit: op.existingEntry?.unit || op.rateObj.unit || 'litre',
+            unitRatePaise:
+              op.existingEntry?.unitRatePaise ?? op.rateObj.ratePaise,
+            note: op.existingEntry?.note || '',
+            adminUid: user?.uid || '',
+            existingEntryId: op.existingEntry?.id || null,
+          });
+          summaryParts.push(
+            `${op.shift === 'subah' ? 'Subah' : 'Shaam'} ${op.qty}L ${
+              res.action === 'updated' ? 'updated' : 'saved'
+            }`
+          );
+        }
+      }
+
+      setFormOpen(false);
+      setSuccessMsg(
+        `Doodh (${formatIndianDateReadable(formDate)}): ${summaryParts.join(' · ')}. Main page par bhi reflect ho gaya!`
+      );
+      await loadData(true);
+    } catch (err) {
+      setFormError(getFriendlyFirestoreError(err));
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
+  const handleSaveMilkForm = async () => {
+    if (!customer || savingForm) return;
+    setFormError('');
+
+    if (!isValidISODate(formDate)) {
+      setFormError('Please select a valid date.');
+      return;
+    }
+
+    const existing = getMilkEntriesForDate(formDate);
+    const ops = [];
+    const deleteLabels = [];
+
+    for (const [shift, rawInput] of [
+      ['subah', milkSubahQty],
+      ['shaam', milkShaamQty],
+    ]) {
+      const shiftLabel = shift === 'subah' ? 'Subah' : 'Shaam';
+      const raw = String(rawInput ?? '').trim();
+      const savedList = existing[shift];
+      const savedText = shift === 'subah' ? existing.subahText : existing.shaamText;
+
+      if (raw === savedText) continue;
+
+      if (savedList.length > 1) {
+        setFormError(
+          `${shiftLabel} mein ${savedList.length} duplicate entries hain. Pehle extra entry delete karein.`
+        );
+        return;
+      }
+
+      const existingEntry = savedList.length === 1 ? savedList[0] : null;
+      const isZeroOrBlank =
+        !raw || raw === '0' || raw === '0.0' || raw === '0.00';
+
+      if (isZeroOrBlank) {
+        if (existingEntry) {
+          ops.push({ type: 'delete', shift, entryId: existingEntry.id });
+          deleteLabels.push(
+            `${shiftLabel} (${formatQtyText(existingEntry.quantity)} L)`
+          );
+        }
+        continue;
+      }
+
+      const qty = parseQuantity(raw);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        setFormError(`${shiftLabel} quantity valid positive number honi chahiye.`);
+        return;
+      }
+
+      if (!existingEntry && !milkRateForFormDate) {
+        setFormError(
+          `${customer.name} ke liye ${formatIndianDateReadable(formDate)} par Doodh ka rate set nahi hai.`
+        );
+        return;
+      }
+
+      ops.push({
+        type: 'upsert',
+        shift,
+        qty,
+        existingEntry,
+        rateObj: milkRateForFormDate || {
+          unit: existingEntry.unit,
+          ratePaise: existingEntry.unitRatePaise,
+          productLabel: existingEntry.productName || 'Doodh',
+        },
+      });
+    }
+
+    if (ops.length === 0) {
+      setFormError('Koi change nahi hai save karne ke liye.');
+      return;
+    }
+
+    if (deleteLabels.length > 0) {
+      Alert.alert(
+        'Delete Saved Doodh Entry?',
+        `${formatIndianDateReadable(formDate)}\nDelete: ${deleteLabels.join(', ')}?\nMain page aur monthly bill update ho jayega.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete & Save',
+            style: 'destructive',
+            onPress: () => executeMilkFormSave(ops),
+          },
+        ]
+      );
+      return;
+    }
+
+    await executeMilkFormSave(ops);
+  };
+
+  const handleSaveOtherForm = async () => {
+    if (!customer || savingForm) return;
+    setFormError('');
+
+    if (!isValidISODate(formDate)) {
+      setFormError('Please select a valid date.');
+      return;
+    }
+    if (!editingOtherEntry && !otherProductKey) {
+      setFormError('Please select a product (assign products in Customer Detail first).');
+      return;
+    }
+    const qty = parseQuantity(otherQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setFormError('Enter a valid positive quantity.');
+      return;
+    }
+    if (!editingOtherEntry && !otherActiveRate) {
+      setFormError(
+        `No active rate for ${otherProductObj.label} on ${formatIndianDateReadable(formDate)}.`
+      );
+      return;
+    }
+
+    setSavingForm(true);
+    try {
+      if (editingOtherEntry) {
+        await updateDelivery(editingOtherEntry.id, {
+          date: formDate,
+          // Preserves existing stored shift value required by Firestore rules.
+          shift: editingOtherEntry.shift || 'subah',
+          productKey: editingOtherEntry.productKey,
+          quantity: qty,
+          unit: editingOtherEntry.unit,
+          unitRatePaise: editingOtherEntry.unitRatePaise,
+          note: otherNote,
+          adminUid: user?.uid || '',
+        });
+        setSuccessMsg(
+          `${editingOtherEntry.productName} updated! Date card & monthly bill update ho gaye.`
+        );
+      } else {
+        const opId = pendingOtherOpIdRef.current || createOperationId('del');
+        pendingOtherOpIdRef.current = opId;
+        const res = await recordDelivery({
+          operationId: opId,
+          customerId: customer.id,
+          customerName: customer.name,
+          date: formDate,
+          // Internal default shift so live Firestore rules remain valid; UI hides shifts for non-milk products.
+          shift: 'subah',
+          productKey: otherProductKey,
+          productName: otherProductObj.label,
+          category: 'extra',
+          quantity: qty,
+          unit: otherActiveRate.unit,
+          unitRatePaise: otherActiveRate.ratePaise,
+          note: otherNote,
+          adminUid: user?.uid || '',
+        });
+        pendingOtherOpIdRef.current = null;
+        setSuccessMsg(
+          `${otherProductObj.label} (${formatINR(res.totalAmountPaise)}) alag entry ke roop mein add ho gaya!`
+        );
+      }
+
+      setFormOpen(false);
+      await loadData(true);
+    } catch (err) {
+      setFormError(getFriendlyFirestoreError(err));
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
+  const handleDeleteEntry = (entry) => {
+    Alert.alert(
+      'Delete Entry',
+      `Delete ${entry.productName} (${formatIndianDateReadable(entry.date)} · ${formatINR(entry.totalAmountPaise)})? Date card aur monthly bill update ho jayega.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setError('');
+            setSuccessMsg('');
+            try {
+              await deleteDelivery(entry.id);
+              setSuccessMsg(
+                'Entry deleted! Date card, sticky total, aur monthly bill update ho gaye.'
+              );
+              await loadData(true);
+            } catch (err) {
+              setError(getFriendlyFirestoreError(err));
+            }
+          },
+        },
+      ]
+    );
+  };
 
   const isDraftChanged =
     draftFromDate !== appliedRange.fromDate ||
@@ -287,195 +684,13 @@ export default function CustomerDeliveryHistoryScreen() {
 
   const handleCalendarSelect = (isoDate) => {
     setFilterError('');
-    if (pickerTarget === 'from') {
-      setDraftFromDate(isoDate);
-    } else if (pickerTarget === 'to') {
-      setDraftToDate(isoDate);
-    }
-  };
-
-  const eligibleProductsForEntryDate = useMemo(
-    () =>
-      catalogProducts.filter((p) => {
-        const entry = currentRates[p.key];
-        return Boolean(entry) && isProductActiveOnDate(entry, entryDate);
-      }),
-    [catalogProducts, currentRates, entryDate]
-  );
-
-  const activeEntryRate = useMemo(() => {
-    if (editingEntry) {
-      return {
-        ratePaise: editingEntry.unitRatePaise,
-        unit: editingEntry.unit,
-      };
-    }
-    return resolveEffectiveRate({
-      rateHistory,
-      currentRates,
-      productKey: entryProductKey,
-      deliveryDate: entryDate,
-    });
-  }, [editingEntry, rateHistory, currentRates, entryProductKey, entryDate]);
-
-  const parsedEntryQty = parseQuantity(entryQty);
-  const previewTotalPaise =
-    activeEntryRate && Number.isFinite(parsedEntryQty)
-      ? calculateLineTotalPaise(parsedEntryQty, activeEntryRate.ratePaise)
-      : 0;
-
-  const openAddModal = (targetDate = '') => {
-    const defaultDate =
-      (typeof targetDate === 'string' &&
-        isValidISODate(targetDate) &&
-        targetDate) ||
-      getTodayISODate();
-
-    const eligible = catalogProducts.filter((p) => {
-      const entry = currentRates[p.key];
-      return Boolean(entry) && isProductActiveOnDate(entry, defaultDate);
-    });
-
-    if (eligible.length === 0) {
-      Alert.alert(
-        'No Active Product',
-        `No assigned product is active on ${formatIndianDateReadable(defaultDate)}. Assign a product and rate on the Customer Detail page first.`
-      );
-      return;
-    }
-
-    const firstProd = eligible[0];
-    setEditingEntry(null);
-    setEntryDate(defaultDate);
-    setEntryShift('subah');
-    setEntryProductKey(firstProd.key);
-    setEntryQty(
-      firstProd.key === 'doodh'
-        ? '1'
-        : String(firstProd.quickQuantities[0] || 1)
-    );
-    setEntryNote('');
-    setEntryError('');
-    setEntryModal(true);
-  };
-
-  const openEditModal = (entry) => {
-    setEditingEntry(entry);
-    setEntryDate(entry.date);
-    setEntryShift(entry.shift);
-    setEntryProductKey(entry.productKey);
-    setEntryQty(String(entry.quantity));
-    setEntryNote(entry.note || '');
-    setEntryError('');
-    setEntryModal(true);
-  };
-
-  const handleSaveEntry = async () => {
-    setEntryError('');
-    if (!isValidISODate(entryDate)) {
-      setEntryError('Please select a valid date.');
-      return;
-    }
-    const qty = parseQuantity(entryQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setEntryError('Enter a valid positive quantity.');
-      return;
-    }
-    if (!editingEntry && !activeEntryRate) {
-      setEntryError(
-        `No active rate for ${getProductByKey(entryProductKey, catalogProducts).label} on ${formatIndianDateReadable(entryDate)}.`
-      );
-      return;
-    }
-
-    setSavingEntry(true);
-    try {
-      const inAppliedRange =
-        entryDate >= appliedRange.fromDate && entryDate <= appliedRange.toDate;
-
-      if (editingEntry) {
-        await updateDelivery(editingEntry.id, {
-          date: entryDate,
-          shift: entryShift,
-          productKey: editingEntry.productKey,
-          quantity: qty,
-          unit: editingEntry.unit,
-          // Preserves original immutable unitRatePaise snapshot
-          unitRatePaise: editingEntry.unitRatePaise,
-          note: entryNote,
-          adminUid: user?.uid || '',
-        });
-        setSuccessMsg(
-          'Entry updated! Date card total, sticky total, aur monthly bill update ho gaye.'
-        );
-      } else {
-        const prodObj = getProductByKey(entryProductKey, catalogProducts);
-        const result = await upsertDelivery({
-          customerId: customer.id,
-          customerName: customer.name,
-          date: entryDate,
-          shift: entryShift,
-          productKey: entryProductKey,
-          productName: prodObj.label,
-          category: prodObj.category,
-          quantity: qty,
-          unit: activeEntryRate.unit,
-          unitRatePaise: activeEntryRate.ratePaise,
-          note: entryNote,
-          adminUid: user?.uid || '',
-        });
-        const baseMsg =
-          result.action === 'updated'
-            ? `${prodObj.label} existing entry updated (${formatINR(result.totalAmountPaise)}) — duplicate prevented!`
-            : `${prodObj.label} (${formatINR(result.totalAmountPaise)}) saved!`;
-        setSuccessMsg(
-          inAppliedRange
-            ? baseMsg
-            : `${baseMsg} (${formatIndianDateReadable(entryDate)} current filter range se bahar hai.)`
-        );
-      }
-
-      setEntryModal(false);
-      await loadData(true);
-    } catch (err) {
-      setEntryError(getFriendlyFirestoreError(err));
-    } finally {
-      setSavingEntry(false);
-    }
-  };
-
-  const handleDeleteEntry = (entry) => {
-    Alert.alert(
-      'Delete Entry',
-      `Delete ${entry.productName} (${formatIndianDateReadable(entry.date)} · ${formatINR(entry.totalAmountPaise)})? Date card aur monthly bill balance update ho jayega.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            setError('');
-            setSuccessMsg('');
-            try {
-              await deleteDelivery(entry.id);
-              setSuccessMsg(
-                'Entry deleted! Date card total, sticky total, aur monthly bill update ho gaye.'
-              );
-              await loadData(true);
-            } catch (err) {
-              setError(getFriendlyFirestoreError(err));
-            }
-          },
-        },
-      ]
-    );
+    if (pickerTarget === 'from') setDraftFromDate(isoDate);
+    else if (pickerTarget === 'to') setDraftToDate(isoDate);
   };
 
   if (loading && !refreshing) {
     return <LoadingView message="Loading delivery history..." />;
   }
-
-  const activeEntryProductObj = getProductByKey(entryProductKey, catalogProducts);
 
   return (
     <View style={styles.root}>
@@ -492,7 +707,7 @@ export default function CustomerDeliveryHistoryScreen() {
           />
         }
       >
-        {/* Customer Name & Add Entry Button */}
+        {/* Customer Name + Easy Entry Form Button */}
         <View style={styles.headerRow}>
           <View style={{ flex: 1 }}>
             <Text style={styles.customerName} numberOfLines={1}>
@@ -503,15 +718,15 @@ export default function CustomerDeliveryHistoryScreen() {
             </Text>
           </View>
           <Pressable
-            onPress={() => openAddModal('')}
+            onPress={() => openEasyForm('other', '')}
             style={styles.addHeaderBtn}
           >
             <Ionicons name="add" size={16} color={COLORS.white} />
-            <Text style={styles.addHeaderBtnText}>Add Entry</Text>
+            <Text style={styles.addHeaderBtnText}>Entry</Text>
           </Pressable>
         </View>
 
-        {/* From–To Date Filter Card (Submit / ✓ to apply) */}
+        {/* From–To Date Filter Card */}
         <Card style={styles.filterCard}>
           <View style={styles.filterRow}>
             <Pressable
@@ -607,8 +822,6 @@ export default function CustomerDeliveryHistoryScreen() {
               icon="calendar-outline"
               title="Is date range mein koi entry nahi"
               message={`${formatIndianDate(appliedRange.fromDate)} se ${formatIndianDate(appliedRange.toDate)} ke beech koi delivery record nahi mila.`}
-              actionTitle="Add Entry"
-              onAction={() => openAddModal('')}
             />
           </Card>
         ) : (
@@ -617,15 +830,15 @@ export default function CustomerDeliveryHistoryScreen() {
               key={dayGroup.date}
               dayGroup={dayGroup}
               catalogProducts={catalogProducts}
-              onEditEntry={openEditModal}
+              onEditEntry={openEditEntry}
               onDeleteEntry={handleDeleteEntry}
-              onAddForDate={(dateStr) => openAddModal(dateStr)}
+              onAddForDate={(dateStr) => openEasyForm('other', dateStr)}
             />
           ))
         )}
       </ScrollView>
 
-      {/* Sticky Grand Total Card with Previous & Current Month Product Description */}
+      {/* Non-scrolling Sticky Bottom Total Card */}
       <View
         onLayout={(e) => {
           const nextH = Math.ceil(e.nativeEvent.layout.height);
@@ -782,23 +995,21 @@ export default function CustomerDeliveryHistoryScreen() {
         </View>
       </View>
 
-      {/* Calendar Modal for From / To Date Fields */}
+      {/* Calendar Modal for From / To Filter */}
       <CalendarModal
         visible={Boolean(pickerTarget)}
-        selectedDate={
-          pickerTarget === 'from' ? draftFromDate : draftToDate
-        }
+        selectedDate={pickerTarget === 'from' ? draftFromDate : draftToDate}
         onSelectDate={handleCalendarSelect}
         onClose={() => setPickerTarget(null)}
         title={pickerTarget === 'from' ? 'Select From Date' : 'Select To Date'}
       />
 
-      {/* Add / Edit Entry Modal */}
+      {/* Easy Form Modal: Tab 1 = Doodh (Subah/Shaam synced with Home), Tab 2 = Other Products */}
       <Modal
-        visible={entryModal}
+        visible={formOpen}
         transparent
         animationType="slide"
-        onRequestClose={() => setEntryModal(false)}
+        onRequestClose={() => setFormOpen(false)}
       >
         <KeyboardAvoidingView
           style={styles.modalOverlay}
@@ -807,171 +1018,283 @@ export default function CustomerDeliveryHistoryScreen() {
           <View style={styles.modalSheet}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
-                {editingEntry ? 'Edit Delivery Entry' : 'Add Delivery Entry'}
+                {displayName || 'Customer'} · Entry Form
               </Text>
-              <Pressable onPress={() => setEntryModal(false)} hitSlop={8}>
+              <Pressable onPress={() => setFormOpen(false)} hitSlop={8}>
                 <Ionicons name="close" size={24} color={COLORS.textPrimary} />
               </Pressable>
             </View>
 
+            {/* Clean 2-Tab Switcher (locked while editing an existing extra product entry) */}
+            {!editingOtherEntry ? (
+              <View style={styles.formTabRow}>
+                <Pressable
+                  onPress={() => {
+                    setFormError('');
+                    setFormTab('milk');
+                  }}
+                  style={[
+                    styles.formTabBtn,
+                    formTab === 'milk' && styles.formTabBtnActive,
+                  ]}
+                >
+                  <Ionicons
+                    name="water-outline"
+                    size={16}
+                    color={
+                      formTab === 'milk' ? COLORS.white : COLORS.textSecondary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.formTabText,
+                      formTab === 'milk' && styles.formTabTextActive,
+                    ]}
+                  >
+                    Doodh (Subah / Shaam)
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setFormError('');
+                    setFormTab('other');
+                  }}
+                  style={[
+                    styles.formTabBtn,
+                    formTab === 'other' && styles.formTabBtnActive,
+                  ]}
+                >
+                  <Ionicons
+                    name="cube-outline"
+                    size={16}
+                    color={
+                      formTab === 'other' ? COLORS.white : COLORS.textSecondary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.formTabText,
+                      formTab === 'other' && styles.formTabTextActive,
+                    ]}
+                  >
+                    Other Products
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+
             <ScrollView keyboardShouldPersistTaps="handled">
-              {entryError ? (
+              {formError ? (
                 <StateBanner
                   type="error"
-                  message={entryError}
+                  message={formError}
                   style={{ marginBottom: SPACING.md }}
                 />
               ) : null}
 
               <CalendarDatePicker
-                label="Delivery Date"
+                label="Date"
                 title="Select Delivery Date"
-                value={entryDate}
-                onChange={setEntryDate}
+                value={formDate}
+                onChange={handleFormDateChange}
               />
 
-              <Text style={styles.label}>Shift</Text>
-              <View style={styles.shiftRow}>
-                {SHIFTS.map((item) => {
-                  const active = entryShift === item.key;
-                  return (
-                    <Pressable
-                      key={item.key}
-                      onPress={() => setEntryShift(item.key)}
+              {formTab === 'milk' ? (
+                <>
+                  <Text style={styles.syncNote}>
+                    Yeh Subah / Shaam doodh entry main Admin Home page ke saath
+                    direct synced hai (ek hi record update hoga).
+                  </Text>
+
+                  <View style={styles.milkDualRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.label}>Subah (L)</Text>
+                      <TextInput
+                        style={[
+                          styles.milkInput,
+                          milkExistingOnFormDate.subahText &&
+                            styles.milkInputSaved,
+                        ]}
+                        value={milkSubahQty}
+                        onChangeText={setMilkSubahQty}
+                        placeholder="e.g. 1"
+                        placeholderTextColor={COLORS.placeholder}
+                        keyboardType="decimal-pad"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.label}>Shaam (L)</Text>
+                      <TextInput
+                        style={[
+                          styles.milkInput,
+                          milkExistingOnFormDate.shaamText &&
+                            styles.milkInputSaved,
+                        ]}
+                        value={milkShaamQty}
+                        onChangeText={setMilkShaamQty}
+                        placeholder="e.g. 1.5"
+                        placeholderTextColor={COLORS.placeholder}
+                        keyboardType="decimal-pad"
+                      />
+                    </View>
+                  </View>
+
+                  <View style={styles.rateSummaryBox}>
+                    <Text style={styles.rateSummaryLabel}>
+                      Lagu Doodh Rate ({formatIndianDateReadable(formDate)})
+                    </Text>
+                    <Text
                       style={[
-                        styles.shiftBtn,
-                        active && styles.shiftBtnActive,
+                        styles.rateSummaryValue,
+                        !milkRateForFormDate && { color: COLORS.error },
                       ]}
                     >
-                      <Ionicons
-                        name={item.icon}
-                        size={16}
-                        color={active ? COLORS.white : COLORS.textSecondary}
-                      />
-                      <Text
-                        style={[
-                          styles.shiftBtnText,
-                          active && styles.shiftBtnTextActive,
-                        ]}
-                      >
-                        {item.label} ({item.subtitle})
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              {!editingEntry ? (
-                <>
-                  <Text style={styles.label}>Product</Text>
-                  <View style={styles.chipRow}>
-                    {eligibleProductsForEntryDate.map((prod) => {
-                      const active = entryProductKey === prod.key;
-                      return (
-                        <Pressable
-                          key={prod.key}
-                          onPress={() => {
-                            setEntryProductKey(prod.key);
-                            setEntryQty(
-                              prod.key === 'doodh'
-                                ? '1'
-                                : String(prod.quickQuantities[0] || 1)
-                            );
-                          }}
-                          style={[styles.chip, active && styles.chipActive]}
-                        >
-                          <Text
-                            style={[
-                              styles.chipText,
-                              active && styles.chipTextActive,
-                            ]}
-                          >
-                            {prod.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                      {milkRateForFormDate
+                        ? `${formatINR(milkRateForFormDate.ratePaise)}/L`
+                        : 'No rate set'}
+                    </Text>
                   </View>
+
+                  <PrimaryButton
+                    title="Save / Update Doodh"
+                    onPress={handleSaveMilkForm}
+                    loading={savingForm}
+                  />
                 </>
               ) : (
-                <Text style={styles.editMeta}>
-                  Product: {editingEntry.productName} · Saved rate{' '}
-                  {formatINR(editingEntry.unitRatePaise)}/
-                  {formatUnitShort(editingEntry.unit)} (preserved)
-                </Text>
-              )}
+                <>
+                  {!editingOtherEntry ? (
+                    eligibleOthersForFormDate.length === 0 ? (
+                      <StateBanner
+                        type="info"
+                        message={`Is customer ke liye ${formatIndianDateReadable(formDate)} par koi extra product (Dahi / Chhaach / Ghee / Custom) assigned nahi hai. Pehle Customer Detail se product assign karein.`}
+                        style={{ marginBottom: SPACING.md }}
+                      />
+                    ) : (
+                      <>
+                        <Text style={styles.label}>Product</Text>
+                        <View style={styles.chipRow}>
+                          {eligibleOthersForFormDate.map((prod) => {
+                            const active = otherProductKey === prod.key;
+                            return (
+                              <Pressable
+                                key={prod.key}
+                                onPress={() => {
+                                  setOtherProductKey(prod.key);
+                                  setOtherQty(
+                                    String(prod.quickQuantities?.[0] || 1)
+                                  );
+                                }}
+                                style={[
+                                  styles.chip,
+                                  active && styles.chipActive,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.chipText,
+                                    active && styles.chipTextActive,
+                                  ]}
+                                >
+                                  {prod.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </>
+                    )
+                  ) : (
+                    <Text style={styles.editMeta}>
+                      Product: {editingOtherEntry.productName} · Saved rate{' '}
+                      {formatINR(editingOtherEntry.unitRatePaise)}/
+                      {formatUnitShort(editingOtherEntry.unit)} (preserved)
+                    </Text>
+                  )}
 
-              <Text style={styles.label}>
-                Quantity (
-                {formatUnitShort(
-                  activeEntryRate?.unit || activeEntryProductObj.defaultUnit
-                )}
-                )
-              </Text>
-              <View style={styles.qtyRow}>
-                {activeEntryProductObj.quickQuantities.map((q) => {
-                  const active = Number(entryQty) === q;
-                  return (
-                    <Pressable
-                      key={q}
-                      onPress={() => setEntryQty(String(q))}
-                      style={[styles.qtyBtn, active && styles.qtyBtnActive]}
-                    >
-                      <Text
-                        style={[
-                          styles.qtyBtnText,
-                          active && styles.qtyBtnTextActive,
-                        ]}
-                      >
-                        {q}
+                  <Text style={styles.label}>
+                    Quantity (
+                    {formatUnitShort(
+                      otherActiveRate?.unit || otherProductObj.defaultUnit
+                    )}
+                    )
+                  </Text>
+                  <View style={styles.qtyRow}>
+                    {(otherProductObj.quickQuantities || [0.5, 1, 2]).map(
+                      (q) => {
+                        const active = Number(otherQty) === q;
+                        return (
+                          <Pressable
+                            key={q}
+                            onPress={() => setOtherQty(String(q))}
+                            style={[
+                              styles.qtyBtn,
+                              active && styles.qtyBtnActive,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.qtyBtnText,
+                                active && styles.qtyBtnTextActive,
+                              ]}
+                            >
+                              {q}
+                            </Text>
+                          </Pressable>
+                        );
+                      }
+                    )}
+                  </View>
+
+                  <InputField
+                    label="Manual Quantity"
+                    value={otherQty}
+                    onChangeText={setOtherQty}
+                    keyboardType="decimal-pad"
+                  />
+
+                  <InputField
+                    label="Note (Optional)"
+                    value={otherNote}
+                    onChangeText={setOtherNote}
+                    placeholder="e.g. Fresh curd / extra order"
+                    autoCapitalize="sentences"
+                  />
+
+                  <View style={styles.rateSummaryBox}>
+                    <View>
+                      <Text style={styles.rateSummaryLabel}>Lagu Rate</Text>
+                      <Text style={styles.rateSummaryValue}>
+                        {otherActiveRate
+                          ? `${formatINR(otherActiveRate.ratePaise)}/${formatUnitShort(otherActiveRate.unit)}`
+                          : 'Not active'}
                       </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.rateSummaryLabel}>Total Amount</Text>
+                      <Text style={styles.totalPreviewValue}>
+                        {formatINR(otherPreviewPaise)}
+                      </Text>
+                    </View>
+                  </View>
 
-              <InputField
-                label="Manual Quantity"
-                value={entryQty}
-                onChangeText={setEntryQty}
-                keyboardType="decimal-pad"
-              />
-
-              <InputField
-                label="Note (Optional)"
-                value={entryNote}
-                onChangeText={setEntryNote}
-                placeholder="e.g. Extra guest"
-                autoCapitalize="sentences"
-              />
-
-              <View style={styles.rateSummaryBox}>
-                <View>
-                  <Text style={styles.rateSummaryLabel}>Lagu Rate</Text>
-                  <Text style={styles.rateSummaryValue}>
-                    {activeEntryRate
-                      ? `${formatINR(activeEntryRate.ratePaise)}/${formatUnitShort(activeEntryRate.unit)}`
-                      : 'Not active on this date'}
-                  </Text>
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={styles.rateSummaryLabel}>Total Amount</Text>
-                  <Text style={styles.totalPreviewValue}>
-                    {formatINR(previewTotalPaise)}
-                  </Text>
-                </View>
-              </View>
-
-              <PrimaryButton
-                title={
-                  editingEntry
-                    ? `Update Entry · ${formatINR(previewTotalPaise)}`
-                    : `Save Entry · ${formatINR(previewTotalPaise)}`
-                }
-                onPress={handleSaveEntry}
-                loading={savingEntry}
-                disabled={!editingEntry && !activeEntryRate}
-              />
+                  <PrimaryButton
+                    title={
+                      editingOtherEntry
+                        ? `Update Product · ${formatINR(otherPreviewPaise)}`
+                        : `Save Product · ${formatINR(otherPreviewPaise)}`
+                    }
+                    onPress={handleSaveOtherForm}
+                    loading={savingForm}
+                    disabled={
+                      !editingOtherEntry &&
+                      (eligibleOthersForFormDate.length === 0 ||
+                        !otherActiveRate)
+                    }
+                  />
+                </>
+              )}
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
@@ -1010,7 +1333,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     backgroundColor: COLORS.primary,
-    paddingHorizontal: SPACING.md,
+    paddingHorizontal: SPACING.md + 2,
     paddingVertical: SPACING.sm,
     borderRadius: RADII.full,
   },
@@ -1221,7 +1544,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: RADII.xl,
     borderTopRightRadius: RADII.xl,
     padding: SPACING.xl,
-    maxHeight: '90%',
+    maxHeight: '92%',
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1234,6 +1557,62 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textPrimary,
   },
+  formTabRow: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    marginBottom: SPACING.md,
+  },
+  formTabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: SPACING.sm + 2,
+    borderRadius: RADII.md,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  formTabBtnActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  formTabText: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  formTabTextActive: {
+    color: COLORS.white,
+  },
+  syncNote: {
+    fontSize: FONT_SIZES.xs,
+    color: COLORS.textSecondary,
+    lineHeight: 17,
+    marginBottom: SPACING.md,
+  },
+  milkDualRow: {
+    flexDirection: 'row',
+    gap: SPACING.md,
+    marginBottom: SPACING.md,
+  },
+  milkInput: {
+    height: 48,
+    borderWidth: 1.25,
+    borderColor: COLORS.border,
+    borderRadius: RADII.md,
+    backgroundColor: COLORS.surface,
+    textAlign: 'center',
+    fontSize: FONT_SIZES.md,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  milkInputSaved: {
+    backgroundColor: COLORS.successBackground,
+    borderColor: COLORS.successBorder,
+    color: COLORS.success,
+  },
   editMeta: {
     fontSize: FONT_SIZES.xs + 1,
     color: COLORS.textSecondary,
@@ -1244,35 +1623,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: COLORS.textPrimary,
     marginBottom: SPACING.xs + 2,
-  },
-  shiftRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-    marginBottom: SPACING.md,
-  },
-  shiftBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingVertical: SPACING.sm + 2,
-    borderRadius: RADII.md,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  shiftBtnActive: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
-  },
-  shiftBtnText: {
-    fontSize: FONT_SIZES.xs + 1,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  shiftBtnTextActive: {
-    color: COLORS.white,
   },
   chipRow: {
     flexDirection: 'row',
