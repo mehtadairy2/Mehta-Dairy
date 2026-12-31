@@ -15,8 +15,8 @@ import StateBanner from '../../components/StateBanner';
 import { useAuth } from '../../context/AuthContext';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../../constants/theme';
 import {
+  getCustomerBillWithCarryForward,
   getCustomerById,
-  getCustomerMonthlyDetails,
   getFriendlyFirestoreError,
 } from '../../services/dairyService';
 import { getCurrentBillingMonth } from '../../utils/date';
@@ -35,6 +35,7 @@ export default function CustomerHomeScreen() {
     paymentCount: 0,
     milkLitres: 0,
   });
+  const [previousBalancePaise, setPreviousBalancePaise] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -57,10 +58,13 @@ export default function CustomerHomeScreen() {
       try {
         const [custData, monthData] = await Promise.all([
           getCustomerById(customerId),
-          getCustomerMonthlyDetails(customerId, currentMonth),
+          getCustomerBillWithCarryForward(customerId, currentMonth),
         ]);
         setCustomer(custData);
         setSummary(monthData.summary);
+        setPreviousBalancePaise(
+          monthData.carryForward?.previousNetBalancePaise || 0
+        );
       } catch (err) {
         setError(getFriendlyFirestoreError(err));
       } finally {
@@ -113,6 +117,8 @@ export default function CustomerHomeScreen() {
           totalAmountPaise={summary.totalAmountPaise}
           paidAmountPaise={summary.paidAmountPaise}
           balanceAmountPaise={summary.balanceAmountPaise}
+          previousBalancePaise={previousBalancePaise}
+          showPreviousColumn
           milkLitres={summary.milkLitres}
           deliveryCount={summary.deliveryCount}
           paymentCount={summary.paymentCount}

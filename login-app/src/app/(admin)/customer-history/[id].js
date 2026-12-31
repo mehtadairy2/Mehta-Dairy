@@ -52,7 +52,6 @@ import {
 } from '../../../services/dairyService';
 import { createOperationId } from '../../../utils/id';
 import {
-  formatBillingMonthLabel,
   formatIndianDate,
   formatIndianDateReadable,
   getCurrentBillingMonth,
@@ -109,6 +108,7 @@ export default function CustomerDeliveryHistoryScreen() {
   const [formOpen, setFormOpen] = useState(false);
   const [formTab, setFormTab] = useState('milk'); // 'milk' | 'other'
   const [formDate, setFormDate] = useState(getTodayISODate());
+  const [formDateLocked, setFormDateLocked] = useState(false);
   const [formError, setFormError] = useState('');
   const [savingForm, setSavingForm] = useState(false);
 
@@ -173,6 +173,14 @@ export default function CustomerDeliveryHistoryScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      const freshRange = getMonthDateRange(getCurrentBillingMonth());
+      setDraftFromDate(freshRange.fromDate);
+      setDraftToDate(freshRange.toDate);
+      setAppliedRange(freshRange);
+      setFilterError('');
+      setPickerTarget(null);
+      setStickyExpanded(false);
+      setSuccessMsg('');
       loadData(false);
     }, [loadData])
   );
@@ -216,12 +224,7 @@ export default function CustomerDeliveryHistoryScreen() {
     [filteredDeliveries]
   );
 
-  const currentMonth = getCurrentBillingMonth();
-
   const stickyTotals = useMemo(() => {
-    const previousDeliveries = [];
-    const currentMonthDeliveries = [];
-
     let grandTotalPaise = 0;
     let milkLitres = 0;
 
@@ -230,48 +233,19 @@ export default function CustomerDeliveryHistoryScreen() {
       if (item.productKey === 'doodh' && item.unit === 'litre') {
         milkLitres += Number(item.quantity) || 0;
       }
-      const m = String(item.billingMonth || item.date?.slice(0, 7) || '');
-      if (m && m < currentMonth) {
-        previousDeliveries.push(item);
-      } else if (m === currentMonth) {
-        currentMonthDeliveries.push(item);
-      }
     }
 
-    const prevBreakdown = buildMonthlyProductBreakdown(previousDeliveries);
-    const currBreakdown = buildMonthlyProductBreakdown(currentMonthDeliveries);
-    const allBreakdown = buildMonthlyProductBreakdown(filteredDeliveries);
-
-    const summarizeInline = (b) => {
-      const parts = [];
-      if (b.milkTotalQty > 0) {
-        parts.push(
-          `Doodh ${formatQuantityWithUnit(b.milkTotalQty, 'litre')} (${formatINR(b.milkTotalPaise)})`
-        );
-      }
-      for (const p of b.otherProductItems) {
-        parts.push(
-          `${p.productName} ${formatQuantityWithUnit(p.quantity, p.unit)} (${formatINR(p.totalAmountPaise)})`
-        );
-      }
-      return parts.join(' · ');
-    };
+    const breakdown = buildMonthlyProductBreakdown(filteredDeliveries);
+    const items = [...breakdown.milkItems, ...breakdown.otherProductItems];
 
     return {
       grandTotalPaise,
       milkLitres: Math.round(milkLitres * 1000) / 1000,
       entryCount: filteredDeliveries.length,
       dayCount: dateGroups.length,
-      prevBreakdown,
-      currBreakdown,
-      allBreakdown,
-      hasPrev: previousDeliveries.length > 0,
-      hasCurr: currentMonthDeliveries.length > 0,
-      prevInlineText: summarizeInline(prevBreakdown),
-      currInlineText: summarizeInline(currBreakdown),
-      allInlineText: summarizeInline(allBreakdown),
+      items,
     };
-  }, [filteredDeliveries, dateGroups.length, currentMonth]);
+  }, [filteredDeliveries, dateGroups.length]);
 
   // Helper to read existing Doodh entries for any date so Easy Form stays synced with Admin Home!
   const getMilkEntriesForDate = useCallback(
@@ -317,16 +291,15 @@ export default function CustomerDeliveryHistoryScreen() {
   );
 
   const openEasyForm = (tab = 'milk', targetDate = '') => {
-    const safeDate =
-      (typeof targetDate === 'string' &&
-        isValidISODate(targetDate) &&
-        targetDate) ||
-      getTodayISODate();
+    const hasTargetDate =
+      typeof targetDate === 'string' && isValidISODate(targetDate);
+    const safeDate = hasTargetDate ? targetDate : getTodayISODate();
 
     setFormError('');
     setEditingOtherEntry(null);
     pendingOtherOpIdRef.current = createOperationId('del');
     setFormDate(safeDate);
+    setFormDateLocked(hasTargetDate);
     loadMilkDraftForDate(safeDate);
 
     const eligibleOthers = getEligibleOtherProductsForDate(safeDate);
@@ -346,6 +319,7 @@ export default function CustomerDeliveryHistoryScreen() {
   const openEditEntry = (entry) => {
     setFormError('');
     setFormDate(entry.date);
+    setFormDateLocked(true);
 
     if (entry.productKey === 'doodh') {
       setEditingOtherEntry(null);
@@ -362,6 +336,7 @@ export default function CustomerDeliveryHistoryScreen() {
   };
 
   const handleFormDateChange = (nextDate) => {
+    if (formDateLocked) return;
     setFormDate(nextDate);
     setFormError('');
     loadMilkDraftForDate(nextDate);
@@ -854,86 +829,25 @@ export default function CustomerDeliveryHistoryScreen() {
         <View style={styles.stickyTotalCard}>
           {stickyExpanded && stickyTotals.entryCount > 0 ? (
             <View style={styles.stickyExpandBody}>
-              {stickyTotals.hasPrev ? (
-                <View style={styles.stickyGroupBlock}>
-                  <View style={styles.stickyGroupHeader}>
-                    <Text style={styles.stickyGroupTitle}>
-                      Previous Month(s) Total
+              <View style={styles.stickyGroupBlock}>
+                <View style={styles.stickyGroupHeader}>
+                  <Text style={styles.stickyGroupTitle}>
+                    Searched Entries Breakdown
+                  </Text>
+                </View>
+                {stickyTotals.items.map((item) => (
+                  <View key={item.key} style={styles.stickyItemRow}>
+                    <Text style={styles.stickyItemText} numberOfLines={1}>
+                      {item.productName}:{' '}
+                      {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
+                      {formatINR(item.unitRatePaise)}
                     </Text>
-                    <Text style={styles.stickyGroupSubtotal}>
-                      {formatINR(stickyTotals.prevBreakdown.grandTotalPaise)}
+                    <Text style={styles.stickyItemAmt}>
+                      {formatINR(item.totalAmountPaise)}
                     </Text>
                   </View>
-                  {[
-                    ...stickyTotals.prevBreakdown.milkItems,
-                    ...stickyTotals.prevBreakdown.otherProductItems,
-                  ].map((item) => (
-                    <View key={`prev-${item.key}`} style={styles.stickyItemRow}>
-                      <Text style={styles.stickyItemText} numberOfLines={1}>
-                        {item.productName}:{' '}
-                        {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
-                        {formatINR(item.unitRatePaise)}
-                      </Text>
-                      <Text style={styles.stickyItemAmt}>
-                        {formatINR(item.totalAmountPaise)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-
-              {stickyTotals.hasCurr ? (
-                <View
-                  style={[
-                    styles.stickyGroupBlock,
-                    stickyTotals.hasPrev && styles.stickyGroupDivider,
-                  ]}
-                >
-                  <View style={styles.stickyGroupHeader}>
-                    <Text style={styles.stickyGroupTitle}>
-                      {formatBillingMonthLabel(currentMonth)} (Current)
-                    </Text>
-                    <Text style={styles.stickyGroupSubtotal}>
-                      {formatINR(stickyTotals.currBreakdown.grandTotalPaise)}
-                    </Text>
-                  </View>
-                  {[
-                    ...stickyTotals.currBreakdown.milkItems,
-                    ...stickyTotals.currBreakdown.otherProductItems,
-                  ].map((item) => (
-                    <View key={`curr-${item.key}`} style={styles.stickyItemRow}>
-                      <Text style={styles.stickyItemText} numberOfLines={1}>
-                        {item.productName}:{' '}
-                        {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
-                        {formatINR(item.unitRatePaise)}
-                      </Text>
-                      <Text style={styles.stickyItemAmt}>
-                        {formatINR(item.totalAmountPaise)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-
-              {!stickyTotals.hasPrev && !stickyTotals.hasCurr ? (
-                <View style={styles.stickyGroupBlock}>
-                  {[
-                    ...stickyTotals.allBreakdown.milkItems,
-                    ...stickyTotals.allBreakdown.otherProductItems,
-                  ].map((item) => (
-                    <View key={`all-${item.key}`} style={styles.stickyItemRow}>
-                      <Text style={styles.stickyItemText} numberOfLines={1}>
-                        {item.productName}:{' '}
-                        {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
-                        {formatINR(item.unitRatePaise)}
-                      </Text>
-                      <Text style={styles.stickyItemAmt}>
-                        {formatINR(item.totalAmountPaise)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
+                ))}
+              </View>
             </View>
           ) : null}
 
@@ -944,7 +858,7 @@ export default function CustomerDeliveryHistoryScreen() {
             }
             style={styles.stickySummaryRow}
             accessibilityRole="button"
-            accessibilityLabel="Toggle product totals description"
+            accessibilityLabel="Toggle searched entries total breakdown"
           >
             <View style={{ flex: 1 }}>
               <View style={styles.stickyTitleLine}>
@@ -965,28 +879,11 @@ export default function CustomerDeliveryHistoryScreen() {
                 <Text style={styles.stickyMetaText} numberOfLines={1}>
                   Is date range mein koi entry nahi
                 </Text>
-              ) : (
-                <>
-                  {stickyTotals.hasPrev ? (
-                    <Text style={styles.stickyDescLine} numberOfLines={1}>
-                      Prev: {stickyTotals.prevInlineText}
-                    </Text>
-                  ) : null}
-                  {stickyTotals.hasCurr ? (
-                    <Text style={styles.stickyDescLine} numberOfLines={1}>
-                      Curr: {stickyTotals.currInlineText}
-                    </Text>
-                  ) : !stickyTotals.hasPrev ? (
-                    <Text style={styles.stickyDescLine} numberOfLines={1}>
-                      {stickyTotals.allInlineText}
-                    </Text>
-                  ) : null}
-                </>
-              )}
+              ) : null}
             </View>
 
             <View style={{ alignItems: 'flex-end' }}>
-              <Text style={styles.stickyTotalLabel}>Range Total</Text>
+              <Text style={styles.stickyTotalLabel}>Total</Text>
               <Text style={styles.stickyTotalValue}>
                 {formatINR(stickyTotals.grandTotalPaise)}
               </Text>
@@ -1093,12 +990,34 @@ export default function CustomerDeliveryHistoryScreen() {
                 />
               ) : null}
 
-              <CalendarDatePicker
-                label="Date"
-                title="Select Delivery Date"
-                value={formDate}
-                onChange={handleFormDateChange}
-              />
+              {formDateLocked ? (
+                <View style={styles.lockedDateField}>
+                  <Text style={styles.label}>Date (Locked)</Text>
+                  <View style={styles.lockedDateBox}>
+                    <Ionicons
+                      name="calendar-outline"
+                      size={16}
+                      color={COLORS.primary}
+                    />
+                    <Text style={styles.lockedDateText}>
+                      {formatIndianDateReadable(formDate)} (
+                      {formatIndianDate(formDate)})
+                    </Text>
+                    <Ionicons
+                      name="lock-closed-outline"
+                      size={15}
+                      color={COLORS.textMuted}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <CalendarDatePicker
+                  label="Date"
+                  title="Select Delivery Date"
+                  value={formDate}
+                  onChange={handleFormDateChange}
+                />
+              )}
 
               {formTab === 'milk' ? (
                 <>
@@ -1467,12 +1386,6 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     marginTop: 1,
   },
-  stickyDescLine: {
-    fontSize: 11,
-    color: COLORS.textSecondary,
-    fontWeight: '500',
-    lineHeight: 15,
-  },
   stickyExpandBody: {
     marginBottom: SPACING.sm,
     paddingBottom: SPACING.xs,
@@ -1481,11 +1394,6 @@ const styles = StyleSheet.create({
   },
   stickyGroupBlock: {
     marginBottom: SPACING.xs,
-  },
-  stickyGroupDivider: {
-    paddingTop: SPACING.xs + 2,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.primaryBorder,
   },
   stickyGroupHeader: {
     flexDirection: 'row',
@@ -1499,11 +1407,6 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     textTransform: 'uppercase',
     letterSpacing: 0.3,
-  },
-  stickyGroupSubtotal: {
-    fontSize: FONT_SIZES.xs + 1,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
   },
   stickyItemRow: {
     flexDirection: 'row',
@@ -1591,6 +1494,26 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     lineHeight: 17,
     marginBottom: SPACING.md,
+  },
+  lockedDateField: {
+    marginBottom: SPACING.md,
+  },
+  lockedDateBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    borderRadius: RADII.md,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm + 3,
+  },
+  lockedDateText: {
+    flex: 1,
+    fontSize: FONT_SIZES.base,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
   },
   milkDualRow: {
     flexDirection: 'row',

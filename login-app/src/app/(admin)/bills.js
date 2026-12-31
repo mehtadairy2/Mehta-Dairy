@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -47,6 +47,12 @@ import { formatINR, rupeesToPaise } from '../../utils/money';
 export default function AdminBillsScreen() {
   const { user } = useAuth();
   const params = useLocalSearchParams();
+  const loadSeqRef = useRef(0);
+
+  const lockedCustomerParamId =
+    typeof params?.customerId === 'string' && params.customerId.trim()
+      ? params.customerId.trim()
+      : '';
 
   const [billingMonth, setBillingMonth] = useState(getCurrentBillingMonth());
   const [customers, setCustomers] = useState([]);
@@ -54,6 +60,7 @@ export default function AdminBillsScreen() {
   const [details, setDetails] = useState({
     deliveries: [],
     payments: [],
+    otherMonthPaymentsMadeInMonth: [],
     summary: {
       totalAmountPaise: 0,
       paidAmountPaise: 0,
@@ -81,11 +88,10 @@ export default function AdminBillsScreen() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Record Payment Modal State
+  // Record Payment Modal State (strictly locked to the selected customer & month)
   const [paymentModal, setPaymentModal] = useState(false);
-  const [paymentTargetMonth, setPaymentTargetMonth] = useState(
-    getCurrentBillingMonth()
-  );
+  const [paymentCustomer, setPaymentCustomer] = useState(null);
+  const [paymentMonth, setPaymentMonth] = useState(getCurrentBillingMonth());
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(getTodayISODate());
   const [payMethod, setPayMethod] = useState('cash');
@@ -99,6 +105,7 @@ export default function AdminBillsScreen() {
 
   const loadData = useCallback(
     async (isRefresh = false) => {
+      const seq = ++loadSeqRef.current;
       if (isRefresh) {
         setRefreshing(true);
       } else {
@@ -108,14 +115,15 @@ export default function AdminBillsScreen() {
 
       try {
         const customerList = await listCustomers({ includeInactive: true });
+        if (seq !== loadSeqRef.current) return;
         setCustomers(customerList);
 
-        const paramCustId =
-          typeof params?.customerId === 'string' ? params.customerId : '';
-
         let nextCustId = selectedCustomerId;
-        if (paramCustId && customerList.some((c) => c.id === paramCustId)) {
-          nextCustId = paramCustId;
+        if (
+          lockedCustomerParamId &&
+          customerList.some((c) => c.id === lockedCustomerParamId)
+        ) {
+          nextCustId = lockedCustomerParamId;
         } else if (
           !nextCustId ||
           !customerList.some((c) => c.id === nextCustId)
@@ -130,11 +138,13 @@ export default function AdminBillsScreen() {
             nextCustId,
             billingMonth
           );
+          if (seq !== loadSeqRef.current) return;
           setDetails(monthData);
         } else {
           setDetails({
             deliveries: [],
             payments: [],
+            otherMonthPaymentsMadeInMonth: [],
             summary: {
               totalAmountPaise: 0,
               paidAmountPaise: 0,
@@ -163,7 +173,7 @@ export default function AdminBillsScreen() {
         setRefreshing(false);
       }
     },
-    [billingMonth, params?.customerId, selectedCustomerId]
+    [billingMonth, lockedCustomerParamId, selectedCustomerId]
   );
 
   useFocusEffect(
@@ -178,6 +188,8 @@ export default function AdminBillsScreen() {
   );
 
   const handleSelectCustomer = async (customerId) => {
+    if (lockedCustomerParamId) return;
+    const seq = ++loadSeqRef.current;
     setSelectedCustomerId(customerId);
     setSuccessMsg('');
     setError('');
@@ -187,16 +199,25 @@ export default function AdminBillsScreen() {
         customerId,
         billingMonth
       );
+      if (seq !== loadSeqRef.current) return;
       setDetails(monthData);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(getFriendlyFirestoreError(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const openPaymentModal = () => {
-    setPaymentTargetMonth(billingMonth);
+    if (!selectedCustomer || loading || refreshing) return;
+    setPaymentCustomer({
+      id: selectedCustomer.id,
+      name: selectedCustomer.name,
+    });
+    setPaymentMonth(billingMonth);
     setPayAmount('');
     setPayDate(getTodayISODate());
     setPayMethod('cash');
@@ -219,13 +240,18 @@ export default function AdminBillsScreen() {
       return;
     }
 
+    if (!paymentCustomer?.id) {
+      setPayError('Selected customer missing. Close and reopen the modal.');
+      return;
+    }
+
     setSavingPay(true);
     try {
-      const targetMonth = paymentTargetMonth || billingMonth;
+      const targetMonth = paymentMonth || billingMonth;
       const result = await recordPayment({
         operationId: pendingPayOpId,
-        customerId: selectedCustomer.id,
-        customerName: selectedCustomer.name,
+        customerId: paymentCustomer.id,
+        customerName: paymentCustomer.name,
         billingMonth: targetMonth,
         date: payDate,
         amountPaise: amtPaise,
@@ -240,7 +266,7 @@ export default function AdminBillsScreen() {
       setSuccessMsg(
         result.duplicate
           ? 'Payment was already recorded (duplicate prevented).'
-          : `${formatINR(amtPaise)} jama against ${formatBillingMonthLabel(targetMonth)} bill!`
+          : `${paymentCustomer.name}: ${formatINR(amtPaise)} jama in ${formatBillingMonthLabel(targetMonth)}!`
       );
       await loadData(true);
     } catch (err) {
@@ -319,7 +345,7 @@ export default function AdminBillsScreen() {
       >
         <MonthNavigator billingMonth={billingMonth} onChange={setBillingMonth} />
 
-        {customers.length > 0 ? (
+        {!lockedCustomerParamId && customers.length > 0 ? (
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -345,7 +371,9 @@ export default function AdminBillsScreen() {
               );
             })}
           </ScrollView>
-        ) : null}
+        ) : (
+          <View style={styles.gapTop} />
+        )}
 
         {error ? (
           <StateBanner
@@ -388,8 +416,9 @@ export default function AdminBillsScreen() {
             <View style={styles.actionRow}>
               <View style={{ flex: 1 }}>
                 <PrimaryButton
-                  title="Payment Jama Karo"
+                  title={`Payment Jama Karo · ${selectedCustomer.name}`}
                   onPress={openPaymentModal}
+                  disabled={loading || refreshing}
                 />
               </View>
               <Pressable
@@ -406,18 +435,16 @@ export default function AdminBillsScreen() {
               </Pressable>
             </View>
 
-            {/* Monthly Bill Description (Previous Net + Milk + Products + Total Due) */}
+            {/* Screenshot-Ready Monthly Bill Receipt */}
             <Text style={styles.sectionTitle}>Bill Description</Text>
             <View style={styles.gap}>
               <MonthlyBillDescriptionCard
+                customerName={selectedCustomer.name}
                 billingMonth={billingMonth}
                 deliveries={details.deliveries}
                 paidAmountPaise={details.summary.paidAmountPaise}
                 previousNetBalancePaise={
                   details.carryForward?.previousNetBalancePaise || 0
-                }
-                previousNonZeroMonths={
-                  details.carryForward?.previousNonZeroMonths || []
                 }
                 totalDuePaise={details.carryForward?.totalDuePaise}
               />
@@ -425,12 +452,13 @@ export default function AdminBillsScreen() {
 
             {/* Payments History */}
             <Text style={styles.sectionTitle}>
-              Payments ({details.payments.length})
+              Payments Applied to {formatBillingMonthLabel(billingMonth)} (
+              {details.payments.length})
             </Text>
             {details.payments.length === 0 ? (
               <Card>
                 <Text style={styles.emptySmallText}>
-                  No payments recorded against{' '}
+                  No payments applied to{' '}
                   {formatBillingMonthLabel(billingMonth)} bill yet.
                 </Text>
               </Card>
@@ -475,48 +503,20 @@ export default function AdminBillsScreen() {
                 />
               ) : null}
 
-              <Text style={styles.label}>Kis mahine ke bill mein jama?</Text>
-              <View style={styles.targetMonthRow}>
-                {[
-                  {
-                    billingMonth,
-                    label: `${formatBillingMonthLabel(billingMonth)} (Current)`,
-                  },
-                  ...(details.carryForward?.previousUnpaidMonths || []).map(
-                    (item) => ({
-                      billingMonth: item.billingMonth,
-                      label: `${formatBillingMonthLabel(item.billingMonth)} · Baaki ${formatINR(item.balanceAmountPaise)}`,
-                    })
-                  ),
-                ].map((opt) => {
-                  const active = paymentTargetMonth === opt.billingMonth;
-                  return (
-                    <Pressable
-                      key={opt.billingMonth}
-                      onPress={() => setPaymentTargetMonth(opt.billingMonth)}
-                      style={[
-                        styles.targetMonthChip,
-                        active && styles.targetMonthChipActive,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.targetMonthText,
-                          active && styles.targetMonthTextActive,
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+              <View style={styles.modalCustomerLock}>
+                <Ionicons name="lock-closed" size={16} color={COLORS.primary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalCustomerLabel}>PAYMENT FOR</Text>
+                  <Text style={styles.modalCustomerName} numberOfLines={1}>
+                    {paymentCustomer?.name || selectedCustomer?.name || 'Customer'}
+                  </Text>
+                </View>
+                <View style={styles.modalMonthPill}>
+                  <Text style={styles.modalMonthPillText}>
+                    {formatBillingMonthLabel(paymentMonth || billingMonth)}
+                  </Text>
+                </View>
               </View>
-
-              <StateBanner
-                type="info"
-                message={`This payment will be deducted ONLY from ${selectedCustomer?.name}'s ${formatBillingMonthLabel(paymentTargetMonth)} bill (will not be double-counted in another month).`}
-                style={{ marginBottom: SPACING.md }}
-              />
 
               <InputField
                 label="Amount (₹)"
@@ -607,6 +607,40 @@ const styles = StyleSheet.create({
   chipScroll: {
     gap: SPACING.sm,
     paddingVertical: SPACING.md,
+  },
+  modalCustomerLock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    borderRadius: RADII.md,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm + 2,
+    marginBottom: SPACING.md,
+  },
+  modalCustomerLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: COLORS.primary,
+    letterSpacing: 0.6,
+  },
+  modalCustomerName: {
+    fontSize: FONT_SIZES.md,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  modalMonthPill: {
+    backgroundColor: COLORS.primary,
+    borderRadius: RADII.full,
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: 4,
+  },
+  modalMonthPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.white,
   },
   chip: {
     paddingHorizontal: SPACING.md,
@@ -718,32 +752,6 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   methodBtnTextActive: {
-    color: COLORS.white,
-  },
-  targetMonthRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: SPACING.sm,
-    marginBottom: SPACING.md,
-  },
-  targetMonthChip: {
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs + 3,
-    borderRadius: RADII.full,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  targetMonthChipActive: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
-  },
-  targetMonthText: {
-    fontSize: FONT_SIZES.xs,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  targetMonthTextActive: {
     color: COLORS.white,
   },
 });

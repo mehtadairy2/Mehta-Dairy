@@ -2,29 +2,89 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { PAYMENT_METHOD_LABELS } from '../constants/products';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../constants/theme';
-import { formatIndianDateReadable } from '../utils/date';
+import {
+  formatBillingMonthLabel,
+  formatIndianDateReadable,
+} from '../utils/date';
 import { formatINR } from '../utils/money';
 
-export default function PaymentRow({ payment, onDelete }) {
+export default function PaymentRow({
+  payment,
+  onDelete,
+  isExternalMonth = false,
+}) {
   const methodLabel = PAYMENT_METHOD_LABELS[payment.method] || payment.method;
+  const appliedMonth = payment.billingMonth || String(payment.date || '').slice(0, 7);
+  const paidMonth = String(payment.date || '').slice(0, 7);
+  const isCrossMonth = Boolean(paidMonth && appliedMonth && paidMonth !== appliedMonth);
+  const isSplitPart =
+    Number.isFinite(payment.allocationTotalPaise) &&
+    payment.allocationTotalPaise > payment.amountPaise;
 
   return (
-    <View style={styles.row}>
-      <View style={styles.iconWrap}>
-        <Ionicons name="checkmark-circle-outline" size={21} color={COLORS.success} />
+    <View style={[styles.row, isExternalMonth && styles.rowExternal]}>
+      <View
+        style={[
+          styles.iconWrap,
+          isExternalMonth && styles.iconWrapExternal,
+        ]}
+      >
+        <Ionicons
+          name={
+            isExternalMonth
+              ? 'swap-horizontal-outline'
+              : 'checkmark-circle-outline'
+          }
+          size={20}
+          color={isExternalMonth ? COLORS.primary : COLORS.success}
+        />
       </View>
 
       <View style={styles.body}>
         <View style={styles.topLine}>
           <Text style={styles.title}>{methodLabel}</Text>
-          <Text style={styles.amount}>+ {formatINR(payment.amountPaise)}</Text>
+          <Text
+            style={[
+              styles.amount,
+              isExternalMonth && styles.amountExternal,
+            ]}
+          >
+            {isExternalMonth ? '' : '+ '}
+            {formatINR(payment.amountPaise)}
+          </Text>
+        </View>
+
+        <View style={styles.badgeRow}>
+          <View
+            style={[
+              styles.monthBadge,
+              (isCrossMonth || isExternalMonth) && styles.monthBadgeCross,
+            ]}
+          >
+            <Text
+              style={[
+                styles.monthBadgeText,
+                (isCrossMonth || isExternalMonth) && styles.monthBadgeTextCross,
+              ]}
+            >
+              Applied: {formatBillingMonthLabel(appliedMonth)} bill
+            </Text>
+          </View>
+          {isSplitPart ? (
+            <View style={styles.splitBadge}>
+              <Text style={styles.splitBadgeText}>
+                Split of {formatINR(payment.allocationTotalPaise)}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.bottomLine}>
           <Text style={styles.metaText} numberOfLines={2}>
-            {formatIndianDateReadable(payment.date)}
+            Paid {formatIndianDateReadable(payment.date)}
             {payment.reference ? `  •  Ref: ${payment.reference}` : ''}
             {payment.note ? `  •  ${payment.note}` : ''}
+            {isExternalMonth ? '  •  Is month mein count nahi hui' : ''}
           </Text>
 
           {onDelete ? (
@@ -46,13 +106,17 @@ export default function PaymentRow({ payment, onDelete }) {
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     backgroundColor: COLORS.white,
     borderWidth: 1,
     borderColor: COLORS.borderLight,
     borderRadius: RADII.md,
     padding: SPACING.md,
     marginBottom: SPACING.sm,
+  },
+  rowExternal: {
+    backgroundColor: COLORS.surface,
+    borderColor: COLORS.primaryBorder,
   },
   iconWrap: {
     width: 38,
@@ -62,6 +126,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: SPACING.md,
+    marginTop: 2,
+  },
+  iconWrapExternal: {
+    backgroundColor: COLORS.primaryLight,
   },
   body: {
     flex: 1,
@@ -70,7 +138,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 3,
+    marginBottom: 4,
   },
   title: {
     fontSize: FONT_SIZES.base,
@@ -81,6 +149,43 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZES.base,
     fontWeight: '700',
     color: COLORS.success,
+  },
+  amountExternal: {
+    color: COLORS.primary,
+  },
+  badgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 4,
+  },
+  monthBadge: {
+    backgroundColor: COLORS.successBackground,
+    borderRadius: RADII.full,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  monthBadgeCross: {
+    backgroundColor: COLORS.primaryLight,
+  },
+  monthBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.success,
+  },
+  monthBadgeTextCross: {
+    color: COLORS.primary,
+  },
+  splitBadge: {
+    backgroundColor: COLORS.warningBackground,
+    borderRadius: RADII.full,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  splitBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.warning,
   },
   bottomLine: {
     flexDirection: 'row',

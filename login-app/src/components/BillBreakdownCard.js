@@ -75,7 +75,7 @@ export default function BillBreakdownCard({
           <>
             <View style={styles.metric}>
               <Text style={styles.metricLabel} numberOfLines={1}>
-                {isPrevAdvance ? 'Prev Adv' : 'Prev Due'}
+                {isPrevAdvance ? 'Prev Adv' : 'Prev Bal'}
               </Text>
               <Text
                 style={[
@@ -94,7 +94,7 @@ export default function BillBreakdownCard({
                 adjustsFontSizeToFit
               >
                 {isPrevAdvance
-                  ? `-${formatINR(Math.abs(safePrevPaise))}`
+                  ? formatINR(Math.abs(safePrevPaise))
                   : formatINR(safePrevPaise)}
               </Text>
             </View>
@@ -104,7 +104,7 @@ export default function BillBreakdownCard({
 
         <View style={styles.metric}>
           <Text style={styles.metricLabel} numberOfLines={1}>
-            Total Bill
+            {hasPreviousCol ? 'Current Bill' : 'Total Bill'}
           </Text>
           <Text
             style={[

@@ -1030,6 +1030,137 @@ export async function recordPayment({
   });
 }
 
+/**
+ * Atomically records one payment split across one or more billing months.
+ * Each month receives its own linked payment doc (matching existing Firestore rules
+ * with zero double-counting) inside a single transaction.
+ */
+export async function recordAllocatedPayment({
+  operationId,
+  customerId,
+  customerName,
+  date,
+  method,
+  allocations = [],
+  reference = '',
+  note = '',
+  adminUid = '',
+}) {
+  const { db } = requireFirebase();
+  const cleanAllocations = allocations
+    .map((a) => ({
+      billingMonth: String(a.billingMonth || '').trim(),
+      amountPaise: Math.round(Number(a.amountPaise) || 0),
+    }))
+    .filter((a) => a.billingMonth && a.amountPaise > 0);
+
+  if (cleanAllocations.length === 0) {
+    throw new Error('Payment allocation must include at least one positive amount.');
+  }
+
+  const baseOpId = operationId || createOperationId('pay');
+  const totalAmountPaise = cleanAllocations.reduce(
+    (sum, a) => sum + a.amountPaise,
+    0
+  );
+  const isSplit = cleanAllocations.length > 1;
+  const allocatedMonths = cleanAllocations.map((a) => a.billingMonth);
+
+  return runTransaction(db, async (tx) => {
+    const payRefs = cleanAllocations.map((a) => {
+      const docId = isSplit ? `${baseOpId}_${a.billingMonth}` : baseOpId;
+      return { docId, ref: doc(db, 'payments', docId), allocation: a };
+    });
+
+    const uniqueMonths = Array.from(new Set(allocatedMonths));
+    const billRefs = uniqueMonths.map((month) => ({
+      month,
+      ref: doc(db, 'monthlyBills', getMonthlyBillDocId(customerId, month)),
+    }));
+
+    // Firestore transactions require all reads before any writes.
+    const existingPaySnaps = await Promise.all(
+      payRefs.map((entry) => tx.get(entry.ref))
+    );
+    const existingBillSnaps = await Promise.all(
+      billRefs.map((entry) => tx.get(entry.ref))
+    );
+
+    if (existingPaySnaps.every((snap) => snap.exists())) {
+      return {
+        duplicate: true,
+        totalAmountPaise,
+        allocations: cleanAllocations,
+      };
+    }
+
+    const billStateByMonth = new Map();
+    billRefs.forEach((entry, idx) => {
+      billStateByMonth.set(
+        entry.month,
+        existingBillSnaps[idx].exists() ? existingBillSnaps[idx].data() : null
+      );
+    });
+
+    const writtenPayments = [];
+
+    for (let i = 0; i < payRefs.length; i += 1) {
+      if (existingPaySnaps[i].exists()) {
+        continue;
+      }
+      const { docId, ref, allocation } = payRefs[i];
+      const paymentData = {
+        operationId: docId,
+        customerId,
+        customerName: customerName || '',
+        billingMonth: allocation.billingMonth,
+        date,
+        amountPaise: allocation.amountPaise,
+        method,
+        reference: String(reference || '').trim(),
+        note: String(note || '').trim(),
+        ...(isSplit
+          ? {
+              allocationGroupId: baseOpId,
+              allocationTotalPaise: totalAmountPaise,
+              allocatedMonths,
+            }
+          : {}),
+        createdBy: adminUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      tx.set(ref, paymentData);
+      writtenPayments.push({ id: docId, ...paymentData });
+
+      const currentBillState = billStateByMonth.get(allocation.billingMonth);
+      const nextBillState = buildBillUpdateFromState(
+        currentBillState,
+        customerId,
+        customerName,
+        allocation.billingMonth,
+        {
+          paidDelta: allocation.amountPaise,
+          paymentCountDelta: 1,
+        }
+      );
+      tx.set(
+        doc(db, 'monthlyBills', getMonthlyBillDocId(customerId, allocation.billingMonth)),
+        nextBillState
+      );
+      billStateByMonth.set(allocation.billingMonth, nextBillState);
+    }
+
+    return {
+      duplicate: false,
+      totalAmountPaise,
+      allocations: cleanAllocations,
+      payments: writtenPayments,
+    };
+  });
+}
+
 export async function deletePayment(operationId) {
   const { db } = requireFirebase();
   const payRef = doc(db, 'payments', operationId);
@@ -1132,6 +1263,17 @@ export async function getCustomerBillWithCarryForward(customerId, billingMonth) 
     )
   );
 
+  // Informational audit trace: payments physically made in this month
+  // that were APPLIED to a different billing month (never subtracted from this month!).
+  const otherMonthPaymentsMadeInMonth = sortByDateDesc(
+    allPayments.filter((item) => {
+      const appliedMonth =
+        item.billingMonth || String(item.date || '').slice(0, 7);
+      const paidMonth = String(item.date || '').slice(0, 7);
+      return paidMonth === billingMonth && appliedMonth !== billingMonth;
+    })
+  );
+
   const summary = computeBillSummary(deliveries, payments);
   const carryForward = computeCarryForwardSummary(
     allDeliveries,
@@ -1139,7 +1281,13 @@ export async function getCustomerBillWithCarryForward(customerId, billingMonth) 
     billingMonth
   );
 
-  return { deliveries, payments, summary, carryForward };
+  return {
+    deliveries,
+    payments,
+    otherMonthPaymentsMadeInMonth,
+    summary,
+    carryForward,
+  };
 }
 
 export async function reconcileMonthlyBill(customerId, customerName, billingMonth) {

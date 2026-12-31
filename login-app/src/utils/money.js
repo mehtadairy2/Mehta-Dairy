@@ -320,5 +320,51 @@ export function computeCarryForwardSummary(
   };
 }
 
+/**
+ * Allocates a single payment transparently across oldest unpaid months first,
+ * applying any remaining balance to `currentBillingMonth` (never double-counted).
+ */
+export function computePaymentAllocation(
+  amountPaise,
+  previousUnpaidMonths = [],
+  currentBillingMonth
+) {
+  let remaining = Math.max(0, Math.round(Number(amountPaise) || 0));
+  if (remaining <= 0) {
+    return [];
+  }
+
+  const oldestFirst = [...previousUnpaidMonths]
+    .filter((m) => (Number(m.balanceAmountPaise) || 0) > 0 && m.billingMonth < currentBillingMonth)
+    .sort((a, b) => a.billingMonth.localeCompare(b.billingMonth));
+
+  const allocations = [];
+
+  for (const monthItem of oldestFirst) {
+    if (remaining <= 0) break;
+    const due = Math.round(Number(monthItem.balanceAmountPaise) || 0);
+    if (due <= 0) continue;
+    const applied = Math.min(remaining, due);
+    allocations.push({
+      billingMonth: monthItem.billingMonth,
+      amountPaise: applied,
+      dueBeforePaise: due,
+      clearsMonth: applied >= due,
+    });
+    remaining -= applied;
+  }
+
+  if (remaining > 0 && currentBillingMonth) {
+    allocations.push({
+      billingMonth: currentBillingMonth,
+      amountPaise: remaining,
+      dueBeforePaise: null,
+      clearsMonth: false,
+    });
+  }
+
+  return allocations;
+}
+
 
 

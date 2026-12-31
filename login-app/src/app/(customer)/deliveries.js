@@ -8,28 +8,46 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import Card from '../../components/Card';
-import DeliveryRow from '../../components/DeliveryRow';
+import DailyDeliveryCard from '../../components/DailyDeliveryCard';
 import EmptyState from '../../components/EmptyState';
 import LoadingView from '../../components/LoadingView';
 import MonthNavigator from '../../components/MonthNavigator';
 import StateBanner from '../../components/StateBanner';
 import { useAuth } from '../../context/AuthContext';
+import {
+  formatQuantityWithUnit,
+  formatUnitShort,
+  getProductByKey,
+  mergeProductsCatalog,
+} from '../../constants/products';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../../constants/theme';
 import {
   getFriendlyFirestoreError,
+  listCustomProducts,
   listDeliveriesForCustomerMonth,
 } from '../../services/dairyService';
-import { getCurrentBillingMonth } from '../../utils/date';
-import { formatINR } from '../../utils/money';
+import {
+  formatBillingMonthLabel,
+  getCurrentBillingMonth,
+} from '../../utils/date';
+import {
+  buildMonthlyProductBreakdown,
+  formatINR,
+  groupDeliveriesByDate,
+} from '../../utils/money';
 
 export default function CustomerDeliveriesScreen() {
   const { customerId } = useAuth();
+  const insets = useSafeAreaInsets();
   const [billingMonth, setBillingMonth] = useState(getCurrentBillingMonth());
-  const [categoryFilter, setCategoryFilter] = useState('all'); // 'all' | 'milk' | 'extra'
-  const [shiftFilter, setShiftFilter] = useState('all'); // 'all' | 'subah' | 'shaam'
 
   const [entries, setEntries] = useState([]);
+  const [customProducts, setCustomProducts] = useState([]);
+  const [stickyExpanded, setStickyExpanded] = useState(false);
+  const [stickyHeight, setStickyHeight] = useState(96);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -50,11 +68,12 @@ export default function CustomerDeliveriesScreen() {
       setError('');
 
       try {
-        const list = await listDeliveriesForCustomerMonth(
-          customerId,
-          billingMonth
-        );
+        const [list, customList] = await Promise.all([
+          listDeliveriesForCustomerMonth(customerId, billingMonth),
+          listCustomProducts({ includeInactive: true }).catch(() => []),
+        ]);
         setEntries(list);
+        setCustomProducts(customList);
       } catch (err) {
         setError(getFriendlyFirestoreError(err));
       } finally {
@@ -67,126 +86,212 @@ export default function CustomerDeliveriesScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      setStickyExpanded(false);
       loadData(false);
     }, [loadData])
   );
 
-  const filteredEntries = useMemo(() => {
-    return entries.filter((entry) => {
-      if (categoryFilter === 'milk' && entry.category !== 'milk') return false;
-      if (categoryFilter === 'extra' && entry.category !== 'extra') return false;
-      if (shiftFilter !== 'all' && entry.shift !== shiftFilter) return false;
-      return true;
-    });
-  }, [entries, categoryFilter, shiftFilter]);
+  const handleMonthChange = (nextMonth) => {
+    setStickyExpanded(false);
+    setBillingMonth(nextMonth);
+  };
 
-  const filteredTotalPaise = useMemo(
-    () =>
-      filteredEntries.reduce(
-        (sum, item) => sum + Math.round(Number(item.totalAmountPaise) || 0),
-        0
-      ),
-    [filteredEntries]
+  const catalogProducts = useMemo(
+    () => mergeProductsCatalog(customProducts, { includeInactive: true }),
+    [customProducts]
   );
+
+  const dateGroups = useMemo(
+    () => groupDeliveriesByDate(entries),
+    [entries]
+  );
+
+  const monthTotals = useMemo(() => {
+    const grandTotalPaise = entries.reduce(
+      (sum, item) => sum + Math.round(Number(item.totalAmountPaise) || 0),
+      0
+    );
+    const breakdown = buildMonthlyProductBreakdown(entries);
+    const items = [...breakdown.milkItems, ...breakdown.otherProductItems];
+
+    return {
+      grandTotalPaise,
+      items,
+      entryCount: entries.length,
+    };
+  }, [entries]);
 
   if (loading && !refreshing) {
     return <LoadingView message="Loading deliveries..." />;
   }
 
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={() => loadData(true)}
-          colors={[COLORS.primary]}
-        />
-      }
-    >
-      <MonthNavigator billingMonth={billingMonth} onChange={setBillingMonth} />
-
-      <View style={styles.filterRow}>
-        {[
-          { key: 'all', label: 'All Items' },
-          { key: 'milk', label: 'Doodh' },
-          { key: 'extra', label: 'Extra Sales' },
-        ].map((item) => {
-          const active = categoryFilter === item.key;
-          return (
-            <Pressable
-              key={item.key}
-              onPress={() => setCategoryFilter(item.key)}
-              style={[styles.chip, active && styles.chipActive]}
-            >
-              <Text
-                style={[styles.chipText, active && styles.chipTextActive]}
-              >
-                {item.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <View style={styles.filterRow}>
-        {[
-          { key: 'all', label: 'All Shifts' },
-          { key: 'subah', label: 'Subah' },
-          { key: 'shaam', label: 'Shaam' },
-        ].map((item) => {
-          const active = shiftFilter === item.key;
-          return (
-            <Pressable
-              key={item.key}
-              onPress={() => setShiftFilter(item.key)}
-              style={[styles.chip, active && styles.chipActiveAlt]}
-            >
-              <Text
-                style={[styles.chipText, active && styles.chipTextActive]}
-              >
-                {item.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {error ? (
-        <StateBanner
-          type="error"
-          message={error}
-          actionLabel="Retry"
-          onAction={() => loadData(false)}
-          style={styles.gap}
-        />
-      ) : null}
-
-      <View style={styles.summaryStrip}>
-        <Text style={styles.summaryLabel}>
-          {filteredEntries.length}{' '}
-          {filteredEntries.length === 1 ? 'entry' : 'entries'}
-        </Text>
-        <Text style={styles.summaryAmount}>
-          Total: {formatINR(filteredTotalPaise)}
-        </Text>
-      </View>
-
-      {filteredEntries.length === 0 ? (
-        <Card>
-          <EmptyState
-            icon="water-outline"
-            title="No deliveries match your filter"
-            message="Switch the month or clear filters to see your full delivery record."
+    <View style={styles.root}>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: stickyHeight + SPACING.lg },
+        ]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadData(true)}
+            colors={[COLORS.primary]}
           />
-        </Card>
-      ) : (
-        filteredEntries.map((entry) => (
-          <DeliveryRow key={entry.id} entry={entry} showDate />
-        ))
-      )}
-    </ScrollView>
+        }
+      >
+        <MonthNavigator
+          billingMonth={billingMonth}
+          onChange={handleMonthChange}
+        />
+
+        {error ? (
+          <StateBanner
+            type="error"
+            message={error}
+            actionLabel="Retry"
+            onAction={() => loadData(false)}
+            style={styles.gap}
+          />
+        ) : null}
+
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Daily Records</Text>
+          <Text style={styles.sectionCount}>
+            {monthTotals.entryCount}{' '}
+            {monthTotals.entryCount === 1 ? 'entry' : 'entries'}
+          </Text>
+        </View>
+
+        {dateGroups.length === 0 ? (
+          <Card style={styles.emptyCard}>
+            <EmptyState
+              icon="calendar-clear-outline"
+              title="Is mahine koi delivery nahi"
+              message="Doosra mahina dekhne ke liye upar arrows use karein."
+            />
+          </Card>
+        ) : (
+          dateGroups.map((dayGroup) => (
+            <DailyDeliveryCard
+              key={dayGroup.date}
+              dayGroup={dayGroup}
+              catalogProducts={catalogProducts}
+              compact
+            />
+          ))
+        )}
+      </ScrollView>
+
+      {/* Floating Modern Bottom Monthly Total Bar */}
+      <View
+        onLayout={(e) => {
+          const nextH = Math.ceil(e.nativeEvent.layout.height);
+          if (nextH > 0 && nextH !== stickyHeight) {
+            setStickyHeight(nextH);
+          }
+        }}
+        style={[
+          styles.floatingWrap,
+          { paddingBottom: Math.min(insets.bottom, 6) + SPACING.sm + 2 },
+        ]}
+      >
+        {stickyExpanded && monthTotals.entryCount > 0 ? (
+          <View style={styles.breakdownCard}>
+            <View style={styles.breakdownHeader}>
+              <Text style={styles.breakdownTitle}>Product Breakdown</Text>
+              <Text style={styles.breakdownMonth}>
+                {formatBillingMonthLabel(billingMonth)}
+              </Text>
+            </View>
+
+            {monthTotals.items.map((item, idx) => {
+              const prod = getProductByKey(item.productKey, catalogProducts);
+              const isMilk = item.productKey === 'doodh';
+              return (
+                <View
+                  key={item.key}
+                  style={[
+                    styles.breakdownRow,
+                    idx > 0 && styles.breakdownRowDivider,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.breakdownIcon,
+                      {
+                        backgroundColor: isMilk
+                          ? COLORS.primaryLight
+                          : COLORS.eveningBg,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name={isMilk ? 'water-outline' : prod.icon}
+                      size={14}
+                      color={isMilk ? COLORS.primary : COLORS.eveningText}
+                    />
+                  </View>
+
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.breakdownName} numberOfLines={1}>
+                      {item.productName}
+                    </Text>
+                    <Text style={styles.breakdownMeta} numberOfLines={1}>
+                      {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
+                      {formatINR(item.unitRatePaise)}/
+                      {formatUnitShort(item.unit)}
+                    </Text>
+                  </View>
+
+                  <Text style={styles.breakdownAmt}>
+                    {formatINR(item.totalAmountPaise)}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
+        <Pressable
+          onPress={() =>
+            monthTotals.entryCount > 0 && setStickyExpanded((prev) => !prev)
+          }
+          style={({ pressed }) => [
+            styles.totalBar,
+            pressed && monthTotals.entryCount > 0 && { opacity: 0.92 },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Toggle monthly product breakdown"
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={styles.totalBarEyebrow}>MONTHLY TOTAL</Text>
+            <View style={styles.totalBarMonthRow}>
+              <Text style={styles.totalBarMonth} numberOfLines={1}>
+                {formatBillingMonthLabel(billingMonth)}
+              </Text>
+              {monthTotals.entryCount > 0 ? (
+                <View style={styles.breakdownChip}>
+                  <Text style={styles.breakdownChipText}>
+                    {stickyExpanded ? 'Hide' : 'Breakdown'}
+                  </Text>
+                  <Ionicons
+                    name={stickyExpanded ? 'chevron-down' : 'chevron-up'}
+                    size={12}
+                    color={COLORS.white}
+                  />
+                </View>
+              ) : null}
+            </View>
+          </View>
+
+          <Text style={styles.totalBarAmount}>
+            {formatINR(monthTotals.grandTotalPaise)}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
@@ -196,57 +301,161 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.pageBackground,
   },
   content: {
-    padding: SPACING.base,
-    paddingBottom: SPACING.xxl,
-  },
-  filterRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-    marginTop: SPACING.sm + 2,
-  },
-  chip: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: SPACING.sm,
-    borderRadius: RADII.full,
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.borderLight,
-  },
-  chipActive: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
-  },
-  chipActiveAlt: {
-    backgroundColor: COLORS.textPrimary,
-    borderColor: COLORS.textPrimary,
-  },
-  chipText: {
-    fontSize: FONT_SIZES.xs + 1,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  chipTextActive: {
-    color: COLORS.white,
+    paddingHorizontal: SPACING.base,
+    paddingTop: SPACING.md,
   },
   gap: {
     marginTop: SPACING.md,
   },
-  summaryStrip: {
+  sectionHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginTop: SPACING.base,
     marginBottom: SPACING.sm,
+    paddingHorizontal: 2,
   },
-  summaryLabel: {
-    fontSize: FONT_SIZES.sm,
-    color: COLORS.textSecondary,
-    fontWeight: '600',
-  },
-  summaryAmount: {
-    fontSize: FONT_SIZES.md,
-    color: COLORS.primary,
+  sectionTitle: {
+    fontSize: FONT_SIZES.xs + 1,
     fontWeight: '700',
+    color: COLORS.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  sectionCount: {
+    fontSize: FONT_SIZES.xs,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+  },
+  emptyCard: {
+    borderRadius: RADII.lg,
+  },
+  floatingWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: SPACING.base,
+    paddingTop: SPACING.xs,
+    backgroundColor: 'transparent',
+  },
+  breakdownCard: {
+    backgroundColor: COLORS.white,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    paddingHorizontal: SPACING.md + 2,
+    paddingVertical: SPACING.sm + 2,
+    marginBottom: SPACING.sm,
+    elevation: 10,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+  },
+  breakdownHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingBottom: SPACING.xs + 2,
+    marginBottom: SPACING.xs,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.surface,
+  },
+  breakdownTitle: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  breakdownMonth: {
+    fontSize: FONT_SIZES.xs,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+  },
+  breakdownRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 6,
+    gap: SPACING.sm + 2,
+  },
+  breakdownRowDivider: {
+    borderTopWidth: 1,
+    borderTopColor: COLORS.surface,
+  },
+  breakdownIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: RADII.sm + 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  breakdownName: {
+    fontSize: FONT_SIZES.sm + 1,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  breakdownMeta: {
+    fontSize: FONT_SIZES.xs,
+    color: COLORS.textSecondary,
+    marginTop: 1,
+  },
+  breakdownAmt: {
+    fontSize: FONT_SIZES.sm + 1,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  totalBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.md,
+    backgroundColor: COLORS.primary,
+    borderRadius: RADII.xl,
+    paddingHorizontal: SPACING.base + 2,
+    paddingVertical: SPACING.md,
+    elevation: 10,
+    shadowColor: '#1D4ED8',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+  },
+  totalBarEyebrow: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: 'rgba(255,255,255,0.75)',
+    letterSpacing: 0.8,
+    marginBottom: 2,
+  },
+  totalBarMonthRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    flexWrap: 'wrap',
+  },
+  totalBarMonth: {
+    fontSize: FONT_SIZES.base,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  breakdownChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: RADII.full,
+  },
+  breakdownChipText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  totalBarAmount: {
+    fontSize: FONT_SIZES.xxl - 2,
+    fontWeight: '800',
+    color: COLORS.white,
   },
 });

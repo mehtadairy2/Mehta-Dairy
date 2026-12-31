@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useMemo } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   formatQuantityWithUnit,
-  formatUnitShort,
   getProductByKey,
 } from '../constants/products';
 import { COLORS, FONT_SIZES, RADII, SPACING } from '../constants/theme';
@@ -11,274 +10,215 @@ import { formatBillingMonthLabel } from '../utils/date';
 import { buildMonthlyProductBreakdown, formatINR } from '../utils/money';
 
 export default function MonthlyBillDescriptionCard({
+  customerName,
   billingMonth,
   deliveries = [],
   paidAmountPaise = 0,
   previousNetBalancePaise = 0,
-  previousNonZeroMonths = [],
   totalDuePaise,
 }) {
-  const [showPreviousBreakdown, setShowPreviousBreakdown] = useState(false);
-
   const breakdown = useMemo(
     () => buildMonthlyProductBreakdown(deliveries),
     [deliveries]
   );
 
-  const hasMilk = breakdown.milkItems.length > 0;
-  const hasOther = breakdown.otherProductItems.length > 0;
-  const hasPrevious = previousNetBalancePaise !== 0 || previousNonZeroMonths.length > 0;
-  const isPrevAdvance = previousNetBalancePaise < 0;
+  const allItems = useMemo(
+    () => [...breakdown.milkItems, ...breakdown.otherProductItems],
+    [breakdown.milkItems, breakdown.otherProductItems]
+  );
 
+  const safePrevPaise = Math.round(Number(previousNetBalancePaise) || 0);
+  const isPrevAdvance = safePrevPaise < 0;
   const computedTotalDue = Number.isFinite(totalDuePaise)
     ? totalDuePaise
-    : previousNetBalancePaise + breakdown.grandTotalPaise - paidAmountPaise;
-
+    : safePrevPaise + breakdown.grandTotalPaise - paidAmountPaise;
   const isAdvance = computedTotalDue < 0;
+  const isPaid =
+    (breakdown.grandTotalPaise > 0 || safePrevPaise > 0) &&
+    computedTotalDue === 0;
 
-  if (!hasMilk && !hasOther && !hasPrevious && paidAmountPaise === 0) {
-    return (
-      <View style={styles.card}>
-        <Text style={styles.emptyText}>
-          No bill description available for{' '}
-          {formatBillingMonthLabel(billingMonth)} yet.
-        </Text>
-      </View>
-    );
+  let statusLabel = 'NO BILL';
+  let statusBg = 'rgba(255,255,255,0.22)';
+  if (isAdvance) {
+    statusLabel = 'ADVANCE';
+    statusBg = COLORS.success;
+  } else if (isPaid) {
+    statusLabel = 'PAID';
+    statusBg = COLORS.success;
+  } else if (paidAmountPaise > 0 && computedTotalDue > 0) {
+    statusLabel = 'PARTIAL';
+    statusBg = '#D97706';
+  } else if (computedTotalDue > 0) {
+    statusLabel = 'DUE';
+    statusBg = COLORS.error;
   }
 
   return (
     <View style={styles.card}>
-      {/* Previous Months Carry-Forward (Unpaid Baaki or Advance Credit) */}
-      {hasPrevious ? (
-        <View
-          style={[
-            styles.prevBox,
-            isPrevAdvance && styles.prevBoxAdvance,
-          ]}
-        >
-          <Pressable
-            onPress={() => setShowPreviousBreakdown((prev) => !prev)}
-            style={styles.prevHeader}
-          >
-            <View style={{ flex: 1 }}>
-              <Text
-                style={[
-                  styles.prevTitle,
-                  isPrevAdvance && { color: COLORS.success },
-                ]}
-              >
-                {isPrevAdvance
-                  ? 'Pichhle mahino ka advance'
-                  : 'Pichhle mahino ka baaki'}
-              </Text>
-              <Text style={styles.prevSubtitle}>
-                {previousNonZeroMonths.length}{' '}
-                {previousNonZeroMonths.length === 1 ? 'month' : 'months'} · Tap
-                to {showPreviousBreakdown ? 'hide' : 'view'} breakdown
+      {/* Screenshot-Ready Brand Header (Current Month Only) */}
+      <View style={styles.brandHeader}>
+        <View style={{ flex: 1 }}>
+          <View style={styles.brandTopRow}>
+            <Ionicons
+              name="receipt-outline"
+              size={13}
+              color="rgba(255,255,255,0.85)"
+            />
+            <Text style={styles.brandEyebrow}>MEHTA DAIRY · BILL SUMMARY</Text>
+          </View>
+          {customerName ? (
+            <Text style={styles.customerName} numberOfLines={1}>
+              {customerName}
+            </Text>
+          ) : null}
+          <Text style={styles.monthText}>
+            {formatBillingMonthLabel(billingMonth)}
+          </Text>
+        </View>
+
+        <View style={[styles.statusPill, { backgroundColor: statusBg }]}>
+          <Text style={styles.statusPillText}>{statusLabel}</Text>
+        </View>
+      </View>
+
+      <View style={styles.cardBody}>
+        {/* Itemized Current Month Table (Doodh, Dahi, Chhaach, Paneer, Ghee, Custom) */}
+        <View style={styles.tableBox}>
+          <View style={styles.tableHeader}>
+            <Text style={[styles.colHeader, styles.colItem]}>ITEM</Text>
+            <Text style={[styles.colHeader, styles.colQtyRate]}>
+              QTY × RATE
+            </Text>
+            <Text style={[styles.colHeader, styles.colAmount]}>AMOUNT</Text>
+          </View>
+
+          {allItems.length === 0 ? (
+            <View style={styles.tableEmptyRow}>
+              <Text style={styles.tableEmptyText}>
+                Is mahine abhi koi entry nahi hai
               </Text>
             </View>
+          ) : (
+            allItems.map((item, idx) => {
+              const isMilk = item.productKey === 'doodh';
+              const product = getProductByKey(item.productKey);
+              return (
+                <View
+                  key={item.key}
+                  style={[
+                    styles.tableRow,
+                    idx > 0 && styles.tableRowDivider,
+                  ]}
+                >
+                  <View style={[styles.colItem, styles.itemCell]}>
+                    <View
+                      style={[
+                        styles.itemDot,
+                        {
+                          backgroundColor: isMilk
+                            ? COLORS.primaryLight
+                            : COLORS.eveningBg,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={isMilk ? 'water-outline' : product.icon}
+                        size={12}
+                        color={isMilk ? COLORS.primary : COLORS.eveningText}
+                      />
+                    </View>
+                    <Text style={styles.itemNameText} numberOfLines={1}>
+                      {item.productName || product.label}
+                    </Text>
+                  </View>
+
+                  <Text
+                    style={[styles.qtyRateText, styles.colQtyRate]}
+                    numberOfLines={1}
+                  >
+                    {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
+                    {formatINR(item.unitRatePaise)}
+                  </Text>
+
+                  <Text style={[styles.amountText, styles.colAmount]}>
+                    {formatINR(item.totalAmountPaise)}
+                  </Text>
+                </View>
+              );
+            })
+          )}
+
+          <View style={styles.tableSubtotalRow}>
+            <Text style={styles.tableSubtotalLabel}>
+              Total Bill ({formatBillingMonthLabel(billingMonth)})
+            </Text>
+            <Text style={styles.tableSubtotalValue}>
+              {formatINR(breakdown.grandTotalPaise)}
+            </Text>
+          </View>
+        </View>
+
+        {/* Combined Totals Box (No separate Previous Balance banner) */}
+        <View style={styles.totalsBox}>
+          <View style={styles.totalLine}>
+            <Text style={styles.totalLabel}>
+              {isPrevAdvance ? 'Previous Advance' : 'Previous Balance'}
+            </Text>
             <Text
               style={[
-                styles.prevAmount,
+                styles.totalValue,
                 isPrevAdvance && { color: COLORS.success },
               ]}
             >
               {isPrevAdvance
-                ? `- ${formatINR(Math.abs(previousNetBalancePaise))}`
-                : formatINR(previousNetBalancePaise)}
+                ? `- ${formatINR(Math.abs(safePrevPaise))}`
+                : formatINR(safePrevPaise)}
             </Text>
-            <Ionicons
-              name={showPreviousBreakdown ? 'chevron-up' : 'chevron-down'}
-              size={18}
-              color={isPrevAdvance ? COLORS.success : COLORS.warning}
-              style={{ marginLeft: 4 }}
-            />
-          </Pressable>
+          </View>
 
-          {showPreviousBreakdown ? (
-            <View
+          <View style={styles.totalLine}>
+            <Text style={styles.totalLabel}>Current Month Bill</Text>
+            <Text style={styles.totalValue}>
+              + {formatINR(breakdown.grandTotalPaise)}
+            </Text>
+          </View>
+
+          <View style={styles.totalLine}>
+            <Text style={[styles.totalLabel, { color: COLORS.success }]}>
+              Current Month Jama
+            </Text>
+            <Text style={[styles.totalValue, { color: COLORS.success }]}>
+              - {formatINR(paidAmountPaise)}
+            </Text>
+          </View>
+
+          <View style={styles.grandDivider} />
+
+          <View style={styles.totalLine}>
+            <Text style={styles.grandLabel}>
+              {isAdvance ? 'Advance / Credit' : 'Total Due'}
+            </Text>
+            <Text
               style={[
-                styles.prevList,
-                isPrevAdvance && { borderTopColor: COLORS.successBorder },
+                styles.balanceValue,
+                {
+                  color:
+                    computedTotalDue > 0
+                      ? COLORS.error
+                      : isAdvance || isPaid
+                        ? COLORS.success
+                        : COLORS.textPrimary,
+                },
               ]}
             >
-              {previousNonZeroMonths.map((item) => {
-                const isMonthAdv = item.balanceAmountPaise < 0;
-                return (
-                  <View key={item.billingMonth} style={styles.prevMonthRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.prevMonthName}>
-                        {formatBillingMonthLabel(item.billingMonth)}
-                      </Text>
-                      <Text style={styles.prevMonthMeta}>
-                        Bill {formatINR(item.totalAmountPaise)} · Jama{' '}
-                        {formatINR(item.paidAmountPaise)}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        styles.prevMonthBal,
-                        isMonthAdv && { color: COLORS.success },
-                      ]}
-                    >
-                      {isMonthAdv
-                        ? `Adv ${formatINR(Math.abs(item.balanceAmountPaise))}`
-                        : `Baaki ${formatINR(item.balanceAmountPaise)}`}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-
-      {/* Milk (Doodh) Description */}
-      {hasMilk ? (
-        <View style={styles.groupBlock}>
-          <View style={styles.groupHeader}>
-            <View style={styles.groupTitleRow}>
-              <View style={styles.iconWrap}>
-                <Ionicons name="water-outline" size={16} color={COLORS.primary} />
-              </View>
-              <Text style={styles.groupTitle}>
-                Doodh ({formatQuantityWithUnit(breakdown.milkTotalQty, 'litre')})
-              </Text>
-            </View>
-            <Text style={styles.groupSubtotal}>
-              {formatINR(breakdown.milkTotalPaise)}
+              {formatINR(
+                isAdvance ? Math.abs(computedTotalDue) : computedTotalDue
+              )}
             </Text>
           </View>
-
-          {breakdown.milkItems.map((item) => (
-            <View key={item.key} style={styles.itemRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.itemDetail}>
-                  {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
-                  {formatINR(item.unitRatePaise)}/{formatUnitShort(item.unit)}
-                </Text>
-                <Text style={styles.itemSub}>
-                  {item.entryCount} {item.entryCount === 1 ? 'entry' : 'entries'}
-                </Text>
-              </View>
-              <Text style={styles.itemAmount}>
-                {formatINR(item.totalAmountPaise)}
-              </Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
-
-      {hasMilk && hasOther ? <View style={styles.sectionDivider} /> : null}
-
-      {/* Other & Custom Products Description */}
-      {hasOther ? (
-        <View style={styles.groupBlock}>
-          <View style={styles.groupHeader}>
-            <View style={styles.groupTitleRow}>
-              <View style={[styles.iconWrap, styles.iconWrapOther]}>
-                <Ionicons
-                  name="cube-outline"
-                  size={16}
-                  color={COLORS.eveningText}
-                />
-              </View>
-              <Text style={styles.groupTitle}>Other Products</Text>
-            </View>
-            <Text style={styles.groupSubtotal}>
-              {formatINR(breakdown.otherTotalPaise)}
-            </Text>
-          </View>
-
-          {breakdown.otherProductItems.map((item) => {
-            const product = getProductByKey(item.productKey);
-            return (
-              <View key={item.key} style={styles.itemRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.itemName}>
-                    {item.productName || product.label}
-                  </Text>
-                  <Text style={styles.itemDetail}>
-                    {formatQuantityWithUnit(item.quantity, item.unit)} ×{' '}
-                    {formatINR(item.unitRatePaise)}/{formatUnitShort(item.unit)}
-                    {' · '}
-                    {item.entryCount}{' '}
-                    {item.entryCount === 1 ? 'entry' : 'entries'}
-                  </Text>
-                </View>
-                <Text style={styles.itemAmount}>
-                  {formatINR(item.totalAmountPaise)}
-                </Text>
-              </View>
-            );
-          })}
-        </View>
-      ) : null}
-
-      {/* Combined Formula Summary */}
-      <View style={styles.totalsBox}>
-        <View style={styles.totalLine}>
-          <Text style={styles.totalLabel}>
-            {isPrevAdvance
-              ? 'Pichhle mahino ka advance'
-              : 'Pichhle mahino ka baaki'}
-          </Text>
-          <Text
-            style={[
-              styles.totalValue,
-              previousNetBalancePaise > 0 && { color: COLORS.warning },
-              isPrevAdvance && { color: COLORS.success },
-            ]}
-          >
-            {isPrevAdvance
-              ? `- ${formatINR(Math.abs(previousNetBalancePaise))}`
-              : formatINR(previousNetBalancePaise)}
-          </Text>
         </View>
 
-        <View style={styles.totalLine}>
-          <Text style={styles.totalLabel}>
-            Current month bill ({formatBillingMonthLabel(billingMonth)})
-          </Text>
-          <Text style={styles.totalValue}>
-            + {formatINR(breakdown.grandTotalPaise)}
-          </Text>
-        </View>
-
-        <View style={styles.totalLine}>
-          <Text style={[styles.totalLabel, { color: COLORS.success }]}>
-            Current month jama (Paid)
-          </Text>
-          <Text style={[styles.totalValue, { color: COLORS.success }]}>
-            - {formatINR(paidAmountPaise)}
-          </Text>
-        </View>
-
-        <View style={styles.thinDivider} />
-
-        <View style={styles.totalLine}>
-          <Text style={styles.grandLabel}>
-            {isAdvance ? 'Advance Jama' : 'Total Due (Ab tak ka)'}
-          </Text>
-          <Text
-            style={[
-              styles.balanceValue,
-              {
-                color:
-                  computedTotalDue > 0
-                    ? COLORS.error
-                    : isAdvance
-                      ? COLORS.success
-                      : COLORS.textPrimary,
-              },
-            ]}
-          >
-            {formatINR(
-              isAdvance ? Math.abs(computedTotalDue) : computedTotalDue
-            )}
-          </Text>
-        </View>
+        <Text style={styles.receiptFooter}>Mehta Dairy · Thank you!</Text>
       </View>
     </View>
   );
@@ -290,152 +230,168 @@ const styles = StyleSheet.create({
     borderRadius: RADII.lg,
     borderWidth: 1,
     borderColor: COLORS.borderLight,
-    padding: SPACING.base,
+    overflow: 'hidden',
+    elevation: 3,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
   },
-  emptyText: {
-    fontSize: FONT_SIZES.sm,
-    color: COLORS.textMuted,
-    textAlign: 'center',
-    paddingVertical: SPACING.sm,
-  },
-  prevBox: {
-    backgroundColor: COLORS.warningBackground,
-    borderWidth: 1,
-    borderColor: COLORS.warningBorder,
-    borderRadius: RADII.md,
-    padding: SPACING.md,
-    marginBottom: SPACING.md,
-  },
-  prevBoxAdvance: {
-    backgroundColor: COLORS.successBackground,
-    borderColor: COLORS.successBorder,
-  },
-  prevHeader: {
+  brandHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.xs,
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: SPACING.base,
+    paddingVertical: SPACING.md,
   },
-  prevTitle: {
-    fontSize: FONT_SIZES.sm + 1,
+  brandTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 2,
+  },
+  brandEyebrow: {
+    fontSize: 10,
     fontWeight: '700',
-    color: COLORS.warning,
+    color: 'rgba(255,255,255,0.85)',
+    letterSpacing: 0.8,
   },
-  prevSubtitle: {
-    fontSize: 11,
-    color: COLORS.textSecondary,
+  customerName: {
+    fontSize: FONT_SIZES.lg,
+    fontWeight: '800',
+    color: COLORS.white,
+  },
+  monthText: {
+    fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '600',
+    color: 'rgba(255,255,255,0.9)',
     marginTop: 1,
   },
-  prevAmount: {
-    fontSize: FONT_SIZES.base,
-    fontWeight: '700',
-    color: COLORS.warning,
+  statusPill: {
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: 4,
+    borderRadius: RADII.full,
   },
-  prevList: {
-    marginTop: SPACING.sm,
-    paddingTop: SPACING.sm,
+  statusPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: COLORS.white,
+    letterSpacing: 0.5,
+  },
+  cardBody: {
+    padding: SPACING.md,
+  },
+  tableBox: {
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    borderRadius: RADII.md,
+    overflow: 'hidden',
+    marginBottom: SPACING.sm + 2,
+  },
+  tableHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.borderLight,
+  },
+  colHeader: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.textMuted,
+    letterSpacing: 0.4,
+  },
+  colItem: {
+    flex: 1.25,
+  },
+  colQtyRate: {
+    flex: 1.15,
+    textAlign: 'right',
+    paddingRight: SPACING.sm,
+  },
+  colAmount: {
+    minWidth: 68,
+    textAlign: 'right',
+  },
+  tableEmptyRow: {
+    paddingVertical: SPACING.md,
+    alignItems: 'center',
+  },
+  tableEmptyText: {
+    fontSize: FONT_SIZES.xs + 1,
+    color: COLORS.textMuted,
+  },
+  tableRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: SPACING.xs + 3,
+    backgroundColor: COLORS.white,
+  },
+  tableRowDivider: {
     borderTopWidth: 1,
-    borderTopColor: COLORS.warningBorder,
-    gap: SPACING.xs + 2,
+    borderTopColor: COLORS.surface,
   },
-  prevMonthRow: {
+  itemCell: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING.sm,
+    gap: 6,
   },
-  prevMonthName: {
-    fontSize: FONT_SIZES.xs + 1,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-  },
-  prevMonthMeta: {
-    fontSize: 11,
-    color: COLORS.textSecondary,
-  },
-  prevMonthBal: {
-    fontSize: FONT_SIZES.xs + 1,
-    fontWeight: '700',
-    color: COLORS.error,
-  },
-  groupBlock: {
-    marginBottom: SPACING.xs,
-  },
-  groupHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: SPACING.sm,
-    gap: SPACING.sm,
-  },
-  groupTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    flex: 1,
-  },
-  iconWrap: {
-    width: 30,
-    height: 30,
+  itemDot: {
+    width: 22,
+    height: 22,
     borderRadius: RADII.sm,
-    backgroundColor: COLORS.primaryLight,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  iconWrapOther: {
-    backgroundColor: COLORS.eveningBg,
-  },
-  groupTitle: {
-    fontSize: FONT_SIZES.base,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-  },
-  groupSubtotal: {
-    fontSize: FONT_SIZES.base,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-  },
-  itemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: SPACING.xs + 3,
-    paddingLeft: 38,
-    gap: SPACING.sm,
-  },
-  itemName: {
-    fontSize: FONT_SIZES.sm + 1,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-    marginBottom: 1,
-  },
-  itemDetail: {
+  itemNameText: {
+    flex: 1,
     fontSize: FONT_SIZES.xs + 1,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  qtyRateText: {
+    fontSize: 11,
     color: COLORS.textSecondary,
     fontWeight: '500',
   },
-  itemSub: {
-    fontSize: FONT_SIZES.xs,
-    color: COLORS.textMuted,
-    marginTop: 1,
-  },
-  itemAmount: {
-    fontSize: FONT_SIZES.sm + 1,
+  amountText: {
+    fontSize: FONT_SIZES.xs + 1,
     fontWeight: '700',
     color: COLORS.textPrimary,
   },
-  sectionDivider: {
-    height: 1,
-    backgroundColor: COLORS.borderLight,
-    marginVertical: SPACING.md,
+  tableSubtotalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: COLORS.primaryLight,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.primaryBorder,
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: 7,
+  },
+  tableSubtotalLabel: {
+    fontSize: FONT_SIZES.xs,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  tableSubtotalValue: {
+    fontSize: FONT_SIZES.sm + 1,
+    fontWeight: '800',
+    color: COLORS.primary,
   },
   totalsBox: {
-    marginTop: SPACING.md,
     backgroundColor: COLORS.surface,
     borderRadius: RADII.md,
     borderWidth: 1,
     borderColor: COLORS.borderLight,
-    padding: SPACING.md,
-    gap: SPACING.xs + 2,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm + 2,
+    gap: 5,
   },
   totalLine: {
     flexDirection: 'row',
@@ -445,27 +401,35 @@ const styles = StyleSheet.create({
   },
   totalLabel: {
     flex: 1,
-    fontSize: FONT_SIZES.sm,
+    fontSize: FONT_SIZES.xs + 1,
     color: COLORS.textSecondary,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   totalValue: {
     fontSize: FONT_SIZES.sm + 1,
     color: COLORS.textPrimary,
-    fontWeight: '600',
+    fontWeight: '700',
   },
-  thinDivider: {
-    height: 1,
-    backgroundColor: COLORS.borderLight,
-    marginVertical: 3,
+  grandDivider: {
+    height: 1.25,
+    backgroundColor: COLORS.border,
+    marginVertical: 2,
   },
   grandLabel: {
-    fontSize: FONT_SIZES.base,
+    fontSize: FONT_SIZES.md,
     color: COLORS.textPrimary,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   balanceValue: {
-    fontSize: FONT_SIZES.lg,
-    fontWeight: '700',
+    fontSize: FONT_SIZES.xl,
+    fontWeight: '800',
+  },
+  receiptFooter: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+    textAlign: 'center',
+    marginTop: SPACING.sm,
+    letterSpacing: 0.3,
   },
 });
