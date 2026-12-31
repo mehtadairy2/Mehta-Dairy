@@ -1,7 +1,8 @@
 {
   "expo": {
     "name": "Mehta Dairy",
-    "slug": "login-app",
+    "slug": "mehtadairy",
+    "owner": "mehtadairy2s-team",
     "scheme": "mehta-dairy",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -11,6 +12,7 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.mehtadairy.app",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -22,7 +24,18 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-router"
-    ]
+      "expo-router",
+      "expo-font"
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "3da9278b-eb8b-450c-b143-a1c3fa110b27"
+      }
+    }
   }
 }
