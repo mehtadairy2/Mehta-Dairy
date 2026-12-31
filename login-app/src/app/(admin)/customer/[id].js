@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { showAlert } from '../../../utils/alerts';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import CalendarDatePicker from '../../../components/CalendarDatePicker';
@@ -246,7 +246,7 @@ export default function CustomerDetailScreen() {
       setSuccessMsg('Customer profile updated.');
       await loadData(false);
     } catch (err) {
-      Alert.alert('Save Failed', getFriendlyFirestoreError(err));
+      showAlert('Save Failed', getFriendlyFirestoreError(err));
     } finally {
       setSavingProfile(false);
     }
@@ -265,7 +265,7 @@ export default function CustomerDetailScreen() {
           : 'Customer marked Inactive. Their login access is paused.'
       );
     } catch (err) {
-      Alert.alert('Update Failed', getFriendlyFirestoreError(err));
+      showAlert('Update Failed', getFriendlyFirestoreError(err));
     } finally {
       setTogglingStatus(false);
     }
@@ -352,7 +352,7 @@ export default function CustomerDetailScreen() {
       );
       await loadData(false);
     } catch (err) {
-      Alert.alert('Remove Failed', getFriendlyFirestoreError(err));
+      showAlert('Remove Failed', getFriendlyFirestoreError(err));
     } finally {
       setRemovingProduct(false);
     }

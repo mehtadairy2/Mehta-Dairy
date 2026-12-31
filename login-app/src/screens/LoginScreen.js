@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import {
-  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -11,6 +10,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { showAlert } from '../utils/alerts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import AppLogo from '../components/AppLogo';
@@ -112,9 +112,9 @@ export default function LoginScreen() {
     setIsResetting(true);
     try {
       const response = await sendPasswordReset(trimmed);
-      Alert.alert('Forgot Password', response.message);
+      showAlert('Forgot Password', response.message);
     } catch {
-      Alert.alert(
+      showAlert(
         'Forgot Password',
         'Unable to start password reset right now. Please try again.'
       );
@@ -124,7 +124,7 @@ export default function LoginScreen() {
   };
 
   const handleSignUpPress = () => {
-    Alert.alert(
+    showAlert(
       'Sign Up',
       'Sign Up screen is not built yet. Connect this link to your registration screen or Firebase createUserWithEmailAndPassword flow.'
     );

@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { showConfirm } from '../../utils/alerts';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import Card from '../../components/Card';
@@ -44,10 +45,14 @@ export default function CustomerAccountScreen() {
   };
 
   const handleLogout = () => {
-    Alert.alert('Log Out', 'Are you sure you want to log out?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Log Out', style: 'destructive', onPress: logout },
-    ]);
+    showConfirm({
+      title: 'Log Out',
+      message: 'Are you sure you want to log out?',
+      cancelText: 'Cancel',
+      confirmText: 'Log Out',
+      destructive: true,
+      onConfirm: logout,
+    });
   };
 
   return (

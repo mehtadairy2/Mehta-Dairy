@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import {
-  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -11,6 +10,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { showAlert } from '../../utils/alerts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AppLogo from '../../components/AppLogo';
 import InputField from '../../components/InputField';
@@ -116,7 +116,7 @@ export default function LoginRoute() {
   };
 
   const handleHowToGetAccount = () => {
-    Alert.alert(
+    showAlert(
       'Customer Account Access',
       'Customer accounts are created by the Mehta Dairy Admin from the Customers tab. Ask your dairy admin to set up your login email.'
     );

@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -11,6 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { showConfirm } from '../../utils/alerts';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import BillBreakdownCard from '../../components/BillBreakdownCard';
@@ -277,28 +277,24 @@ export default function AdminBillsScreen() {
   };
 
   const handleDeletePayment = (payment) => {
-    Alert.alert(
-      'Delete Payment',
-      `Remove payment of ${formatINR(payment.amountPaise)} from ${formatBillingMonthLabel(payment.billingMonth)} bill?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            setError('');
-            setSuccessMsg('');
-            try {
-              await deletePayment(payment.id);
-              setSuccessMsg('Payment removed and balance updated.');
-              await loadData(true);
-            } catch (err) {
-              setError(getFriendlyFirestoreError(err));
-            }
-          },
-        },
-      ]
-    );
+    showConfirm({
+      title: 'Delete Payment',
+      message: `Remove payment of ${formatINR(payment.amountPaise)} from ${formatBillingMonthLabel(payment.billingMonth)} bill?`,
+      cancelText: 'Cancel',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        setError('');
+        setSuccessMsg('');
+        try {
+          await deletePayment(payment.id);
+          setSuccessMsg('Payment removed and balance updated.');
+          await loadData(true);
+        } catch (err) {
+          setError(getFriendlyFirestoreError(err));
+        }
+      },
+    });
   };
 
   const handleReconcile = async () => {

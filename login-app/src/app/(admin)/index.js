@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   AppState,
   KeyboardAvoidingView,
   Platform,
@@ -13,6 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { showConfirm } from '../../utils/alerts';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import Card from '../../components/Card';
@@ -427,22 +427,15 @@ export default function AdminDashboardScreen() {
     }
 
     if (plan.deleteLabels.length > 0) {
-      Alert.alert(
-        'Clear Saved Entry?',
-        `${customer.name} · ${formatIndianDateReadable(selectedDate)}\n\nDelete: ${plan.deleteLabels.join(', ')}?\nMonthly bill automatically recalculate hoga.`,
-        [
-          {
-            text: 'Cancel',
-            style: 'cancel',
-            onPress: () => handleCancelRow(customer.id),
-          },
-          {
-            text: 'Delete & Save',
-            style: 'destructive',
-            onPress: () => executeMilkChanges(customer, plan.ops),
-          },
-        ]
-      );
+      showConfirm({
+        title: 'Clear Saved Entry?',
+        message: `${customer.name} · ${formatIndianDateReadable(selectedDate)}\n\nDelete: ${plan.deleteLabels.join(', ')}?\nMonthly bill automatically recalculate hoga.`,
+        cancelText: 'Cancel',
+        confirmText: 'Delete & Save',
+        destructive: true,
+        onCancel: () => handleCancelRow(customer.id),
+        onConfirm: () => executeMilkChanges(customer, plan.ops),
+      });
       return;
     }
 
@@ -580,18 +573,14 @@ export default function AdminDashboardScreen() {
         allDeleteLabels.length > 6
           ? `\n...aur ${allDeleteLabels.length - 6} aur`
           : '';
-      Alert.alert(
-        'Clear Saved Entries?',
-        `Save All se ye saved doodh entries delete hongi:\n• ${previewList}${extraCount}\n\nBaaki saari entries save/update ho jayengi.`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Delete & Save All',
-            style: 'destructive',
-            onPress: () => executeBulkSave(validPlans, rowErrors),
-          },
-        ]
-      );
+      showConfirm({
+        title: 'Clear Saved Entries?',
+        message: `Save All se ye saved doodh entries delete hongi:\n• ${previewList}${extraCount}\n\nBaaki saari entries save/update ho jayengi.`,
+        cancelText: 'Cancel',
+        confirmText: 'Delete & Save All',
+        destructive: true,
+        onConfirm: () => executeBulkSave(validPlans, rowErrors),
+      });
       return;
     }
 

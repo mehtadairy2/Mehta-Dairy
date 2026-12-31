@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { showConfirm } from '../../../utils/alerts';
 import {
   useFocusEffect,
   useLocalSearchParams,
@@ -518,18 +518,14 @@ export default function CustomerDeliveryHistoryScreen() {
     }
 
     if (deleteLabels.length > 0) {
-      Alert.alert(
-        'Delete Saved Doodh Entry?',
-        `${formatIndianDateReadable(formDate)}\nDelete: ${deleteLabels.join(', ')}?\nMain page aur monthly bill update ho jayega.`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Delete & Save',
-            style: 'destructive',
-            onPress: () => executeMilkFormSave(ops),
-          },
-        ]
-      );
+      showConfirm({
+        title: 'Delete Saved Doodh Entry?',
+        message: `${formatIndianDateReadable(formDate)}\nDelete: ${deleteLabels.join(', ')}?\nMain page aur monthly bill update ho jayega.`,
+        cancelText: 'Cancel',
+        confirmText: 'Delete & Save',
+        destructive: true,
+        onConfirm: () => executeMilkFormSave(ops),
+      });
       return;
     }
 
@@ -612,30 +608,26 @@ export default function CustomerDeliveryHistoryScreen() {
   };
 
   const handleDeleteEntry = (entry) => {
-    Alert.alert(
-      'Delete Entry',
-      `Delete ${entry.productName} (${formatIndianDateReadable(entry.date)} · ${formatINR(entry.totalAmountPaise)})? Date card aur monthly bill update ho jayega.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            setError('');
-            setSuccessMsg('');
-            try {
-              await deleteDelivery(entry.id);
-              setSuccessMsg(
-                'Entry deleted! Date card, sticky total, aur monthly bill update ho gaye.'
-              );
-              await loadData(true);
-            } catch (err) {
-              setError(getFriendlyFirestoreError(err));
-            }
-          },
-        },
-      ]
-    );
+    showConfirm({
+      title: 'Delete Entry',
+      message: `Delete ${entry.productName} (${formatIndianDateReadable(entry.date)} · ${formatINR(entry.totalAmountPaise)})? Date card aur monthly bill update ho jayega.`,
+      cancelText: 'Cancel',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        setError('');
+        setSuccessMsg('');
+        try {
+          await deleteDelivery(entry.id);
+          setSuccessMsg(
+            'Entry deleted! Date card, sticky total, aur monthly bill update ho gaye.'
+          );
+          await loadData(true);
+        } catch (err) {
+          setError(getFriendlyFirestoreError(err));
+        }
+      },
+    });
   };
 
   const isDraftChanged =
