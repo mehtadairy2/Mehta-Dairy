@@ -82,7 +82,8 @@ function buildDraftsFromSlots(activeCustomers, slotsMap) {
 
 export default function AdminDashboardScreen() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+  const adminName = profile?.displayName || user?.email || 'Admin';
 
   // Always start on TODAY; never persist old selectedDate or unsaved drafts.
   const [selectedDate, setSelectedDate] = useState(() => getTodayISODate());
@@ -368,6 +369,8 @@ export default function AdminDashboardScreen() {
                 op.existingEntry?.unitRatePaise ?? op.rateObj.ratePaise,
               note: op.existingEntry?.note || '',
               adminUid: user?.uid || '',
+              actorName: adminName,
+              actorRole: 'admin',
               existingEntryId: op.existingEntry?.id || null,
             });
             messages.push(
@@ -480,6 +483,8 @@ export default function AdminDashboardScreen() {
                       op.existingEntry?.unitRatePaise ?? op.rateObj.ratePaise,
                     note: op.existingEntry?.note || '',
                     adminUid: user?.uid || '',
+                    actorName: adminName,
+                    actorRole: 'admin',
                     existingEntryId: op.existingEntry?.id || null,
                   });
                 }

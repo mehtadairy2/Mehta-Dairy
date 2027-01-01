@@ -78,7 +78,8 @@ export default function CustomerDeliveryHistoryScreen() {
   const { id, name: passedName } = useLocalSearchParams();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+  const adminName = profile?.displayName || user?.email || 'Admin';
 
   const initialRange = useMemo(
     () => getMonthDateRange(getCurrentBillingMonth()),
@@ -419,6 +420,8 @@ export default function CustomerDeliveryHistoryScreen() {
               op.existingEntry?.unitRatePaise ?? op.rateObj.ratePaise,
             note: op.existingEntry?.note || '',
             adminUid: user?.uid || '',
+            actorName: adminName,
+            actorRole: 'admin',
             existingEntryId: op.existingEntry?.id || null,
           });
           summaryParts.push(
@@ -569,6 +572,8 @@ export default function CustomerDeliveryHistoryScreen() {
           unitRatePaise: editingOtherEntry.unitRatePaise,
           note: otherNote,
           adminUid: user?.uid || '',
+          actorName: adminName,
+          actorRole: 'admin',
         });
         setSuccessMsg(
           `${editingOtherEntry.productName} updated! Date card & monthly bill update ho gaye.`
@@ -591,6 +596,8 @@ export default function CustomerDeliveryHistoryScreen() {
           unitRatePaise: otherActiveRate.ratePaise,
           note: otherNote,
           adminUid: user?.uid || '',
+          actorName: adminName,
+          actorRole: 'admin',
         });
         pendingOtherOpIdRef.current = null;
         setSuccessMsg(
@@ -800,6 +807,7 @@ export default function CustomerDeliveryHistoryScreen() {
               onEditEntry={openEditEntry}
               onDeleteEntry={handleDeleteEntry}
               onAddForDate={(dateStr) => openEasyForm('other', dateStr)}
+              showAuditMeta
             />
           ))
         )}

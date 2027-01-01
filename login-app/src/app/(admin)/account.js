@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { showConfirm } from '../../utils/alerts';
 import { Ionicons } from '@expo/vector-icons';
 import Card from '../../components/Card';
@@ -10,6 +11,7 @@ import { COLORS, FONT_SIZES, RADII, SPACING } from '../../constants/theme';
 import { firebaseConfig } from '../../config/firebase';
 
 export default function AdminAccountScreen() {
+  const router = useRouter();
   const { user, profile, logout, forgotPassword } = useAuth();
   const [sendingReset, setSendingReset] = useState(false);
   const [message, setMessage] = useState('');
@@ -82,6 +84,28 @@ export default function AdminAccountScreen() {
           <Text style={styles.infoLabel}>Currency Storage</Text>
           <Text style={styles.infoValue}>Whole-number Paise (₹)</Text>
         </View>
+      </Card>
+
+      <Card style={styles.gap}>
+        <Pressable
+          onPress={() => router.push('/(admin)/workers')}
+          style={styles.manageRow}
+        >
+          <View style={styles.manageIconWrap}>
+            <Ionicons name="people-outline" size={20} color={COLORS.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.manageTitle}>Manage Workers</Text>
+            <Text style={styles.manageSub}>
+              Worker login banayein, pause ya reactivate karein
+            </Text>
+          </View>
+          <Ionicons
+            name="chevron-forward"
+            size={20}
+            color={COLORS.textMuted}
+          />
+        </Pressable>
       </Card>
 
       <View style={styles.actions}>
@@ -176,5 +200,28 @@ const styles = StyleSheet.create({
   actions: {
     gap: SPACING.md,
     marginTop: SPACING.xs,
+  },
+  manageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
+  manageIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: RADII.md,
+    backgroundColor: COLORS.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  manageTitle: {
+    fontSize: FONT_SIZES.base,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  manageSub: {
+    fontSize: FONT_SIZES.xs,
+    color: COLORS.textSecondary,
+    marginTop: 1,
   },
 });

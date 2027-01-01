@@ -114,7 +114,11 @@ export function AuthProvider({ children }) {
         );
       }
 
-      if (userProfile.role !== 'admin' && userProfile.role !== 'customer') {
+      if (
+        userProfile.role !== 'admin' &&
+        userProfile.role !== 'worker' &&
+        userProfile.role !== 'customer'
+      ) {
         await signOutUser();
         throw new Error('Unknown account role. Please contact Admin.');
       }

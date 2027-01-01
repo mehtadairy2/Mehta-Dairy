@@ -65,6 +65,8 @@ function useWebIOSPolish() {
       style.textContent = `
         html, body, #root {
           height: 100%;
+          max-height: 100dvh;
+          overflow: hidden;
           overscroll-behavior-y: none;
           -webkit-tap-highlight-color: transparent;
           background-color: #E2E8F0;
@@ -101,6 +103,13 @@ function NavigationGuard() {
     if (role === 'admin') {
       if (group !== '(admin)') {
         router.replace('/(admin)');
+      }
+      return;
+    }
+
+    if (role === 'worker') {
+      if (group !== '(worker)') {
+        router.replace('/(worker)');
       }
       return;
     }

@@ -25,6 +25,21 @@ service cloud.firestore {
       );
     }
 
+
+
+
+    function isWorker() {
+      return isSignedIn() && (
+        request.auth.token.role == 'worker' ||
+        (hasUserDoc() && userDoc().role == 'worker' && userDoc().active == true)
+      );
+    }
+
+    function isActiveCustomer(customerId) {
+      return exists(/databases/$(database)/documents/customers/$(customerId))
+        && get(/databases/$(database)/documents/customers/$(customerId)).data.active == true;
+    }
+
     function isOwnCustomer(customerId) {
       return hasUserDoc()
         && userDoc().role == 'customer'
@@ -86,24 +101,37 @@ service cloud.firestore {
         && data.amountPaise > 0;
     }
 
+    function isValidWorkerMilkCreate(data) {
+      return isValidDelivery(data)
+        && data.productKey == 'doodh'
+        && data.category == 'milk'
+        && data.unit == 'litre'
+        && data.createdBy == request.auth.uid
+        && data.createdByRole == 'worker'
+        && data.createdAt == request.time
+        && isActiveCustomer(data.customerId);
+    }
+
     // Users collection:
     // - Users can read their own profile.
-    // - Admins can read all user profiles and create/update customer user records ONLY.
+    // - Admins can read all user profiles and create/update customer & worker user records ONLY.
     // - Nobody can promote themselves or another user to 'admin' from the client SDK.
-    //   Bootstrap the first admin via Firebase Console or Admin SDK custom claims.
+    //   Bootstrap admins via Firebase Console or Admin SDK custom claims.
     match /users/{uid} {
       allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
 
       allow create: if isAdmin()
-        && request.resource.data.role == 'customer'
-        && request.resource.data.customerId is string
-        && request.resource.data.customerId.size() > 0
+        && request.resource.data.role in ['customer', 'worker']
         && request.resource.data.uid == uid
-        && !('password' in request.resource.data);
+        && !('password' in request.resource.data)
+        && (
+          request.resource.data.role == 'worker' ||
+          (request.resource.data.customerId is string && request.resource.data.customerId.size() > 0)
+        );
 
       allow update: if isAdmin()
-        && resource.data.role == 'customer'
-        && request.resource.data.role == 'customer'
+        && resource.data.role in ['customer', 'worker']
+        && request.resource.data.role == resource.data.role
         && !('password' in request.resource.data);
 
       allow delete: if false;
@@ -127,9 +155,10 @@ service cloud.firestore {
 
     // Customers & immutable rate history:
     // - Admins manage customers and append rate history.
+    // - Workers can READ customers and rateHistory (needed for active milk entries & rate snapshot).
     // - Customers can ONLY read their own customer document and rate history.
     match /customers/{customerId} {
-      allow read: if isAdmin() || isOwnCustomer(customerId);
+      allow read: if isAdmin() || isWorker() || isOwnCustomer(customerId);
       allow create, update: if isAdmin()
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
@@ -137,7 +166,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /rateHistory/{rateId} {
-        allow read: if isAdmin() || isOwnCustomer(customerId);
+        allow read: if isAdmin() || isWorker() || isOwnCustomer(customerId);
         allow create: if isAdmin()
           && request.resource.data.customerId == customerId
           && isValidProductKey(request.resource.data.productKey)
@@ -151,11 +180,18 @@ service cloud.firestore {
     }
 
     // Deliveries & extra sales (document ID = idempotent operationId):
+    // - Admin: full read/create/update/delete.
+    // - Worker: read all deliveries (to see saved slots/history) & CREATE milk ('doodh') entries
+    //   ONLY for active customers with server-verified author UID/role/timestamp.
+    //   Workers CANNOT edit or delete saved deliveries.
+    // - Customer: read ONLY own deliveries.
     match /deliveries/{operationId} {
-      allow read: if isAdmin() || isOwnCustomer(resource.data.customerId);
-      allow create: if isAdmin()
-        && request.resource.data.operationId == operationId
-        && isValidDelivery(request.resource.data);
+      allow read: if isAdmin() || isWorker() || isOwnCustomer(resource.data.customerId);
+      allow create: if request.resource.data.operationId == operationId
+        && (
+          (isAdmin() && isValidDelivery(request.resource.data)) ||
+          (isWorker() && isValidWorkerMilkCreate(request.resource.data))
+        );
       allow update: if isAdmin()
         && resource.data.customerId == request.resource.data.customerId
         && resource.data.operationId == request.resource.data.operationId

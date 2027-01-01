@@ -63,6 +63,40 @@ function getDateBadgeParts(isoDate) {
   };
 }
 
+function formatAuditTimestamp(ts) {
+  if (!ts) return '';
+  let dt = null;
+  if (typeof ts.toDate === 'function') {
+    dt = ts.toDate();
+  } else if (typeof ts === 'string' || typeof ts === 'number') {
+    const parsed = new Date(ts);
+    if (!Number.isNaN(parsed.getTime())) dt = parsed;
+  }
+  if (!dt) return '';
+  try {
+    return dt.toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return '';
+  }
+}
+
+function buildAuditText(entry) {
+  const roleLabel = entry.createdByRole === 'worker' ? 'Worker' : 'Admin';
+  const author = entry.createdByName
+    ? `${entry.createdByName}${entry.createdByRole === 'worker' ? ' (Worker)' : ''}`
+    : entry.createdByRole === 'worker'
+      ? roleLabel
+      : 'Admin';
+  const timeStr = formatAuditTimestamp(entry.createdAt);
+  return timeStr ? `By ${author} · ${timeStr}` : `By ${author}`;
+}
+
 function MilkShiftRow({
   label,
   iconName,
@@ -72,6 +106,7 @@ function MilkShiftRow({
   onEdit,
   onDelete,
   compact = false,
+  showAuditMeta = false,
 }) {
   return (
     <View style={[styles.itemRow, compact && styles.itemRowCompact]}>
@@ -126,6 +161,11 @@ function MilkShiftRow({
             {formatINR(entry.unitRatePaise)}/{formatUnitShort(entry.unit)}
             {entry.note ? ` · ${entry.note}` : ''}
           </Text>
+          {showAuditMeta ? (
+            <Text style={styles.auditMetaText} numberOfLines={1}>
+              {buildAuditText(entry)}
+            </Text>
+          ) : null}
         </View>
       )}
 
@@ -179,6 +219,7 @@ export default function DailyDeliveryCard({
   onDeleteEntry,
   onAddForDate,
   compact = false,
+  showAuditMeta = false,
 }) {
   const hasMilk =
     dayGroup.subahMilk.length > 0 || dayGroup.shaamMilk.length > 0;
@@ -268,6 +309,7 @@ export default function DailyDeliveryCard({
               onEdit={onEditEntry}
               onDelete={onDeleteEntry}
               compact={compact}
+              showAuditMeta={showAuditMeta}
             />
           ))}
 
@@ -282,6 +324,7 @@ export default function DailyDeliveryCard({
               onEdit={onEditEntry}
               onDelete={onDeleteEntry}
               compact={compact}
+              showAuditMeta={showAuditMeta}
             />
           ))}
         </View>
@@ -357,6 +400,11 @@ export default function DailyDeliveryCard({
                         {formatINR(entry.unitRatePaise)}
                         {entry.note ? ` · ${entry.note}` : ''}
                       </Text>
+                      {showAuditMeta ? (
+                        <Text style={styles.auditMetaText} numberOfLines={1}>
+                          {buildAuditText(entry)}
+                        </Text>
+                      ) : null}
                     </View>
                   )}
 
@@ -449,6 +497,11 @@ export default function DailyDeliveryCard({
                         {entry.note ? (
                           <Text style={styles.itemSub} numberOfLines={1}>
                             {entry.note}
+                          </Text>
+                        ) : null}
+                        {showAuditMeta ? (
+                          <Text style={styles.auditMetaText} numberOfLines={1}>
+                            {buildAuditText(entry)}
                           </Text>
                         ) : null}
                       </View>
@@ -792,6 +845,12 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZES.xs,
     color: COLORS.textSecondary,
     marginTop: 1,
+  },
+  auditMetaText: {
+    fontSize: 10,
+    color: COLORS.textMuted,
+    marginTop: 2,
+    fontStyle: 'italic',
   },
   itemAmount: {
     fontSize: FONT_SIZES.sm + 1,

@@ -5,7 +5,7 @@ import { COLORS } from '../../constants/theme';
 
 export default function CustomerLayout() {
   const insets = useSafeAreaInsets();
-  const bottomPad = Math.max(insets.bottom, 8);
+  const bottomPad = Math.max(insets.bottom, 10);
 
   return (
     <Tabs
@@ -18,13 +18,19 @@ export default function CustomerLayout() {
         tabBarStyle: {
           backgroundColor: COLORS.white,
           borderTopColor: COLORS.borderLight,
-          height: 54 + bottomPad,
+          height: 62 + bottomPad,
           paddingBottom: bottomPad,
-          paddingTop: 6,
+          paddingTop: 8,
+        },
+        tabBarItemStyle: {
+          justifyContent: 'center',
+          alignItems: 'center',
         },
         tabBarLabelStyle: {
           fontSize: 11,
           fontWeight: '600',
+          lineHeight: 15,
+          marginTop: 2,
         },
       }}
     >

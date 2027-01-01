@@ -4,7 +4,17 @@ import {
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import {
   requireFirebase,
   withSecondaryAuth,
@@ -111,4 +121,72 @@ export async function provisionCustomerLogin({
   });
 
   return { uid: createdUid, email: cleanEmail };
+}
+
+/**
+ * Provisions a Firebase Auth login for a Worker WITHOUT signing the Admin out.
+ * Never stores or returns the password in Firestore.
+ */
+export async function provisionWorkerLogin({
+  name,
+  email,
+  temporaryPassword,
+  sendSetupEmail = true,
+}) {
+  const { db } = requireFirebase();
+  const cleanName = String(name || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+
+  if (!cleanName) {
+    throw new Error('Worker name is required.');
+  }
+
+  const createdUid = await withSecondaryAuth(async (secondaryAuth) => {
+    const credential = await createUserWithEmailAndPassword(
+      secondaryAuth,
+      cleanEmail,
+      temporaryPassword
+    );
+    if (sendSetupEmail) {
+      try {
+        await sendPasswordResetEmail(secondaryAuth, cleanEmail);
+      } catch {
+        // Account still created; Admin can share credentials directly.
+      }
+    }
+    return credential.user.uid;
+  });
+
+  // Firestore rules allow Admin to create role == 'worker' with NO password field.
+  await setDoc(doc(db, 'users', createdUid), {
+    uid: createdUid,
+    email: cleanEmail,
+    displayName: cleanName,
+    role: 'worker',
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  return { uid: createdUid, email: cleanEmail, displayName: cleanName };
+}
+
+export async function listWorkers() {
+  const { db } = requireFirebase();
+  const q = query(collection(db, 'users'), where('role', '==', 'worker'));
+  const snap = await getDocs(q);
+  const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return items.sort((a, b) =>
+    String(a.displayName || a.email || '').localeCompare(
+      String(b.displayName || b.email || '')
+    )
+  );
+}
+
+export async function setWorkerActiveStatus(workerUid, active) {
+  const { db } = requireFirebase();
+  await updateDoc(doc(db, 'users', workerUid), {
+    active: Boolean(active),
+    updatedAt: serverTimestamp(),
+  });
 }

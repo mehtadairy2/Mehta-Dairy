@@ -544,6 +544,8 @@ export async function recordDelivery({
   unitRatePaise,
   note = '',
   adminUid = '',
+  actorName = '',
+  actorRole = 'admin',
 }) {
   const { db } = requireFirebase();
   const fallbackProduct = getProductByKey(productKey);
@@ -583,7 +585,10 @@ export async function recordDelivery({
       totalAmountPaise,
       note: String(note || '').trim(),
       createdBy: adminUid,
+      createdByName: String(actorName || '').trim() || 'Admin',
+      createdByRole: actorRole || 'admin',
       updatedBy: adminUid,
+      updatedByName: String(actorName || '').trim() || 'Admin',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -610,7 +615,17 @@ export async function recordDelivery({
 
 export async function updateDelivery(
   operationId,
-  { date, shift, productKey, quantity, unit, unitRatePaise, note = '', adminUid = '' }
+  {
+    date,
+    shift,
+    productKey,
+    quantity,
+    unit,
+    unitRatePaise,
+    note = '',
+    adminUid = '',
+    actorName = '',
+  }
 ) {
   const { db } = requireFirebase();
   const product = getProductByKey(productKey);
@@ -663,6 +678,7 @@ export async function updateDelivery(
       totalAmountPaise: newTotalPaise,
       note: String(note || '').trim(),
       updatedBy: adminUid,
+      updatedByName: String(actorName || '').trim() || 'Admin',
       updatedAt: serverTimestamp(),
     };
 
@@ -778,6 +794,8 @@ export async function upsertDelivery({
   unitRatePaise,
   note = '',
   adminUid = '',
+  actorName = '',
+  actorRole = 'admin',
   existingEntryId = null,
 }) {
   if (existingEntryId) {
@@ -790,6 +808,7 @@ export async function upsertDelivery({
       unitRatePaise,
       note,
       adminUid,
+      actorName,
     });
     return { ...updated, action: 'updated', duplicate: false };
   }
@@ -821,6 +840,7 @@ export async function upsertDelivery({
       unitRatePaise: existing.unitRatePaise,
       note: note !== undefined && note !== '' ? note : existing.note || '',
       adminUid,
+      actorName,
     });
     return { ...updated, action: 'updated', duplicate: false };
   }
@@ -868,6 +888,7 @@ export async function upsertDelivery({
         totalAmountPaise: nextTotalPaise,
         note: String(note || '').trim(),
         updatedBy: adminUid,
+        updatedByName: String(actorName || '').trim() || 'Admin',
         updatedAt: serverTimestamp(),
       };
       tx.update(entryRef, updatedFields);
@@ -904,7 +925,10 @@ export async function upsertDelivery({
       totalAmountPaise,
       note: String(note || '').trim(),
       createdBy: adminUid,
+      createdByName: String(actorName || '').trim() || 'Admin',
+      createdByRole: actorRole || 'admin',
       updatedBy: adminUid,
+      updatedByName: String(actorName || '').trim() || 'Admin',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -924,6 +948,85 @@ export async function upsertDelivery({
       )
     );
     return { id: slotId, ...entryData, action: 'created', duplicate: false };
+  });
+}
+
+/**
+ * CREATE-ONLY milk delivery helper for Worker role.
+ * - Enforces productKey='doodh', category='milk', unit='litre', createdByRole='worker'.
+ * - Does NOT write to `monthlyBills` (Admin & Customer bill views compute live from `deliveries`).
+ * - Refuses to overwrite or delete any already-saved slot.
+ */
+export async function createWorkerMilkDelivery({
+  customerId,
+  customerName,
+  date,
+  shift,
+  quantity,
+  unitRatePaise,
+  workerUid,
+  workerName,
+}) {
+  if (!workerUid) {
+    throw new Error('Worker session missing. Please log in again.');
+  }
+
+  const existing = await findDeliveriesForSlot({
+    customerId,
+    date,
+    shift,
+    productKey: 'doodh',
+  });
+  if (existing.length > 0) {
+    const err = new Error(
+      'Yeh entry pehle se saved hai. Edit ya delete sirf Admin kar sakta hai.'
+    );
+    err.code = 'slot-locked';
+    throw err;
+  }
+
+  const { db } = requireFirebase();
+  const billingMonth = getBillingMonthFromDate(date);
+  const slotId = getDeliverySlotId(customerId, date, shift, 'doodh');
+  const qty = Number(quantity);
+  const ratePaise = Math.round(Number(unitRatePaise));
+  const totalAmountPaise = calculateLineTotalPaise(qty, ratePaise);
+  const entryRef = doc(db, 'deliveries', slotId);
+
+  return runTransaction(db, async (tx) => {
+    const existingSnap = await tx.get(entryRef);
+    if (existingSnap.exists()) {
+      const err = new Error(
+        'Yeh entry pehle se saved hai. Edit ya delete sirf Admin kar sakta hai.'
+      );
+      err.code = 'slot-locked';
+      throw err;
+    }
+
+    const entryData = {
+      operationId: slotId,
+      customerId,
+      customerName: customerName || '',
+      date,
+      billingMonth,
+      shift,
+      productKey: 'doodh',
+      productName: 'Doodh',
+      category: 'milk',
+      quantity: qty,
+      unit: 'litre',
+      unitRatePaise: ratePaise,
+      totalAmountPaise,
+      note: '',
+      createdBy: workerUid,
+      createdByName: String(workerName || '').trim() || 'Worker',
+      createdByRole: 'worker',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    tx.set(entryRef, entryData);
+    return { id: slotId, ...entryData, action: 'created' };
   });
 }
 
@@ -974,6 +1077,8 @@ export async function recordPayment({
   reference = '',
   note = '',
   adminUid = '',
+  actorName = '',
+  actorRole = 'admin',
 }) {
   const { db } = requireFirebase();
   const opId = operationId || createOperationId('pay');
@@ -1045,6 +1150,8 @@ export async function recordAllocatedPayment({
   reference = '',
   note = '',
   adminUid = '',
+  actorName = '',
+  actorRole = 'admin',
 }) {
   const { db } = requireFirebase();
   const cleanAllocations = allocations
